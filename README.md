@@ -30,7 +30,7 @@ Contributors can earn points on the leaderboard based on merged PRs tagged with:
 
 - 💬 AI-powered chat using local Llama 3.2 via Ollama
 - 🎙️ 100% Offline Local Voice Dictation (STT) with push-to-talk (`Ctrl+Space` or `Ctrl+Shift+V`), click-to-dictate, and real-time mic waveform HUD (`stt.py`)
-- 🌊 Dynamic audio visualizer with silence detection, background noise suppression, and auto-punctuation
+- 🌊 Dynamic audio visualizer with local Voice Activity Detection (VAD), smart audio chunk buffering, silence detection, background noise suppression, and auto-punctuation
 - 📤 Comprehensive Multi-Format Conversation Exporter: Export any chat to PDF (`.pdf`), Markdown (`.md`), offline HTML (`.html`) with syntax highlighting, and JSON (`.json`) datasets via modal dialog or `Ctrl+E` (`exporter.py`)
 - 🎭 Multi-Persona System Prompt Studio & Custom AI Persona Switcher: Built-in specialized presets (Senior Code Reviewer, Python Architect, Academic Writing Tutor, Socratic Teacher, Debugging Specialist), per-conversation persona binding, temperature & context overrides, and JSON import/export (`personas.py`). Keyboard shortcut: `Ctrl+P`
 - 🔒 Local Encrypted Chat Vault & Automated Backup Scheduler: Client-side database encryption (PBKDF2-HMAC-SHA256 authenticated envelope) with master passphrase, session auto-lock timer, automated background backup scheduler (daily/weekly/manual) with retention rotation, one-click integrity verification, vacuum compaction, and restore wizard (`vault.py`). Keyboard shortcut: `Ctrl+L`
@@ -62,7 +62,7 @@ JUGNU has two front ends, a desktop window and a terminal version, that share on
 | `strings.py` | All text shown in the window, in English and Hinglish |
 | `markdown_render.py` | Turns Markdown in replies into styled text for the chat bubbles |
 | `tts.py` | Offline voice output |
-| `stt.py` | 100% offline local speech-to-text voice dictation engine with real-time waveform HUD |
+| `stt.py` | 100% offline local speech-to-text voice dictation engine with VAD, chunk buffering, and waveform HUD |
 | `exporter.py` | Multi-format conversation exporter (PDF, Markdown with frontmatter, HTML with syntax highlighting, JSON) |
 | `personas.py` | Multi-persona system prompt studio, specialized presets, custom persona manager, and prompt injector |
 | `vault.py` | Local encrypted chat vault, authenticated encryption envelope, session auto-lock, and automated backup scheduler |

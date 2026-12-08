@@ -32,6 +32,7 @@ Key Features:
 """
 from __future__ import annotations
 
+from collections import deque
 import ctypes
 import json
 import math
@@ -52,6 +53,10 @@ DEFAULT_CHUNK_SIZE = 1024  # ~64ms chunks at 16kHz
 DEFAULT_SILENCE_TIMEOUT = 1.5  # Seconds of silence after speech to auto-stop
 DEFAULT_MIN_SPEECH_DURATION = 0.25  # Minimum speech duration to trigger VAD
 DEFAULT_SILENCE_THRESHOLD = 0.025  # Normalized RMS threshold above noise floor
+DEFAULT_VAD_ONSET_FRAMES = 2
+DEFAULT_VAD_HANGOVER_FRAMES = 4
+DEFAULT_PRE_ROLL_CHUNKS = 3
+DEFAULT_MAX_BUFFER_SECONDS = 60
 DEFAULT_HOTKEY = "Control-space"
 
 
@@ -107,6 +112,22 @@ def compute_waveform_bars(pcm_bytes: bytes, num_bars: int = 24,
     return bars
 
 
+def compute_zcr(pcm_bytes: bytes, sample_width: int = DEFAULT_SAMPLE_WIDTH) -> float:
+    """Compute normalized Zero-Crossing Rate (ZCR) in [0.0, 1.0]."""
+    count = len(pcm_bytes) // sample_width if pcm_bytes else 0
+    if count < 2:
+        return 0.0
+    try:
+        samples = struct.unpack(f"<{count}h", pcm_bytes[:count * 2])
+    except struct.error:
+        return 0.0
+    crossings = sum(
+        1 for i in range(1, count)
+        if (samples[i - 1] >= 0) != (samples[i] >= 0)
+    )
+    return crossings / (count - 1)
+
+
 class NoiseGate:
     """Calibrates background noise floor and gates low-level ambient noise."""
 
@@ -147,21 +168,27 @@ class SilenceDetector:
     """Tracks voice activity and triggers auto-stop when user pauses speaking."""
 
     def __init__(self, silence_timeout: float = DEFAULT_SILENCE_TIMEOUT,
-                 min_speech_duration: float = DEFAULT_MIN_SPEECH_DURATION):
+                 min_speech_duration: float = DEFAULT_MIN_SPEECH_DURATION,
+                 no_speech_timeout: Optional[float] = None):
         self.silence_timeout = silence_timeout
         self.min_speech_duration = min_speech_duration
-        self.speech_detected = False
-        self.speech_start_time: Optional[float] = None
-        self.last_speech_time: Optional[float] = None
+        self.no_speech_timeout = no_speech_timeout
+        self.reset()
 
     def reset(self):
         self.speech_detected = False
-        self.speech_start_time = None
-        self.last_speech_time = None
+        self.speech_start_time: Optional[float] = None
+        self.last_speech_time: Optional[float] = None
+        self.silence_start_time: Optional[float] = None
+        self._listen_start_time: Optional[float] = None
 
     def feed(self, is_speech: bool, now: float) -> tuple[bool, bool]:
         """Update activity. Returns (speech_active, silence_timeout_triggered)."""
+        if self._listen_start_time is None:
+            self._listen_start_time = now
+
         if is_speech:
+            self.silence_start_time = None
             if not self.speech_detected:
                 if self.speech_start_time is None:
                     self.speech_start_time = now
@@ -170,12 +197,169 @@ class SilenceDetector:
             self.last_speech_time = now
             return True, False
 
-        # Not speech right now
+        if self.silence_start_time is None:
+            self.silence_start_time = now
+
         if self.speech_detected and self.last_speech_time is not None:
-            silence_duration = now - self.last_speech_time
-            if silence_duration >= self.silence_timeout:
+            if (now - self.last_speech_time) >= self.silence_timeout:
                 return False, True
+        elif self.no_speech_timeout is not None and (now - self._listen_start_time) >= self.no_speech_timeout:
+            return False, True
         return False, False
+
+
+class VoiceActivityDetector:
+    """Lightweight local VAD detecting speech onset, active speech, and termination."""
+
+    def __init__(self, energy_threshold: float = DEFAULT_SILENCE_THRESHOLD,
+                 onset_frames: int = DEFAULT_VAD_ONSET_FRAMES,
+                 hangover_frames: int = DEFAULT_VAD_HANGOVER_FRAMES,
+                 use_zcr: bool = False,
+                 zcr_range: tuple[float, float] = (0.005, 0.55)):
+        self.energy_threshold = energy_threshold
+        self.onset_frames = max(1, onset_frames)
+        self.hangover_frames = max(1, hangover_frames)
+        self.use_zcr = use_zcr
+        self.zcr_range = zcr_range
+        self.reset()
+
+    def reset(self):
+        self.is_speech = False
+        self._onset_count = 0
+        self._silence_count = 0
+        self.onset_events = 0
+        self.termination_events = 0
+
+    def is_frame_active(self, pcm_bytes: bytes, level: Optional[float] = None,
+                        threshold: Optional[float] = None) -> bool:
+        """Return True if frame energy (and optional ZCR) indicates speech."""
+        rms = compute_rms(pcm_bytes) if level is None else level
+        thresh = self.energy_threshold if threshold is None else threshold
+        if rms <= thresh:
+            return False
+        if self.use_zcr:
+            zcr = compute_zcr(pcm_bytes)
+            return self.zcr_range[0] <= zcr <= self.zcr_range[1]
+        return True
+
+    def process(self, pcm_bytes: bytes, level: Optional[float] = None,
+                threshold: Optional[float] = None) -> tuple[bool, str]:
+        """Classify a PCM frame. Returns (is_speech_active, event)."""
+        active = self.is_frame_active(pcm_bytes, level=level, threshold=threshold)
+        if not self.is_speech:
+            if active:
+                self._onset_count += 1
+                if self._onset_count >= self.onset_frames:
+                    self.is_speech = True
+                    self._silence_count = 0
+                    self.onset_events += 1
+                    return True, "onset"
+            else:
+                self._onset_count = 0
+            return False, "silence"
+
+        if active:
+            self._silence_count = 0
+            return True, "speech"
+
+        self._silence_count += 1
+        if self._silence_count >= self.hangover_frames:
+            self.is_speech = False
+            self._onset_count = 0
+            self._silence_count = 0
+            self.termination_events += 1
+            return False, "termination"
+        return True, "speech"
+
+
+class AudioChunkBuffer:
+    """Thread-safe smart audio chunk buffer with pre-roll and silence filtering."""
+
+    def __init__(self, pre_roll_chunks: int = DEFAULT_PRE_ROLL_CHUNKS,
+                 max_bytes: int = DEFAULT_SAMPLE_RATE * DEFAULT_SAMPLE_WIDTH * DEFAULT_MAX_BUFFER_SECONDS,
+                 filter_silence: bool = True):
+        self.pre_roll_chunks = max(0, pre_roll_chunks)
+        self.max_bytes = max(1, max_bytes)
+        self.filter_silence = filter_silence
+        self._lock = threading.Lock()
+        self._chunks: deque[bytes] = deque()
+        self._pre_roll: deque[bytes] = deque(maxlen=self.pre_roll_chunks or None)
+        self._buffered_bytes = 0
+        self.total_chunks = 0
+        self.filtered_silent_chunks = 0
+
+    def _append_chunk(self, chunk: bytes):
+        self._chunks.append(chunk)
+        self._buffered_bytes += len(chunk)
+        while self._buffered_bytes > self.max_bytes and len(self._chunks) > 1:
+            removed = self._chunks.popleft()
+            self._buffered_bytes -= len(removed)
+
+    def push(self, chunk: bytes, is_speech: bool = True, event: str = "speech") -> bool:
+        """Push an audio chunk; returns True if buffered for inference, False if filtered."""
+        if not chunk:
+            return False
+        with self._lock:
+            self.total_chunks += 1
+            if not self.filter_silence:
+                self._append_chunk(chunk)
+                return True
+            if is_speech:
+                if event == "onset" and self.pre_roll_chunks > 0:
+                    while self._pre_roll:
+                        pre = self._pre_roll.popleft()
+                        self._append_chunk(pre)
+                        self.filtered_silent_chunks = max(0, self.filtered_silent_chunks - 1)
+                self._append_chunk(chunk)
+                return True
+            self.filtered_silent_chunks += 1
+            if self.pre_roll_chunks > 0:
+                self._pre_roll.append(chunk)
+            return False
+
+    def drain_chunks(self) -> list[bytes]:
+        """Atomically drain and return all buffered speech chunks."""
+        with self._lock:
+            chunks = list(self._chunks)
+            self._chunks.clear()
+            self._pre_roll.clear()
+            self._buffered_bytes = 0
+            return chunks
+
+    def iter_chunks(self, chunk_size: Optional[int] = None):
+        """Stream drained chunks cleanly, optionally re-chunked to `chunk_size` bytes."""
+        chunks = self.drain_chunks()
+        if not chunk_size or chunk_size <= 0:
+            yield from chunks
+            return
+        pending = bytearray()
+        for chunk in chunks:
+            pending.extend(chunk)
+            while len(pending) >= chunk_size:
+                yield bytes(pending[:chunk_size])
+                del pending[:chunk_size]
+        if pending:
+            yield bytes(pending)
+
+    def drain_bytes(self) -> bytes:
+        return b"".join(self.drain_chunks())
+
+    def clear(self):
+        with self._lock:
+            self._chunks.clear()
+            self._pre_roll.clear()
+            self._buffered_bytes = 0
+            self.total_chunks = 0
+            self.filtered_silent_chunks = 0
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "total_chunks": self.total_chunks,
+                "buffered_chunks": len(self._chunks),
+                "filtered_silent_chunks": self.filtered_silent_chunks,
+                "buffered_bytes": self._buffered_bytes,
+            }
 
 
 # ---------------------------------------------------------------------------
@@ -575,6 +759,11 @@ class BaseRecognizer:
     def recognize(self, pcm_bytes: bytes, sample_rate: int = DEFAULT_SAMPLE_RATE) -> str:
         raise NotImplementedError
 
+    def recognize_stream(self, chunks, sample_rate: int = DEFAULT_SAMPLE_RATE) -> str:
+        """Transcribe an iterable of buffered PCM audio chunks."""
+        audio = b"".join(chunks)
+        return self.recognize(audio, sample_rate=sample_rate) if audio else ""
+
 
 class VoskRecognizerBackend(BaseRecognizer):
     """Vosk offline speech recognition backend."""
@@ -628,10 +817,15 @@ class VoskRecognizerBackend(BaseRecognizer):
         return self._model
 
     def recognize(self, pcm_bytes: bytes, sample_rate: int = DEFAULT_SAMPLE_RATE) -> str:
+        return self.recognize_stream([pcm_bytes], sample_rate=sample_rate) if pcm_bytes else ""
+
+    def recognize_stream(self, chunks, sample_rate: int = DEFAULT_SAMPLE_RATE) -> str:
         import vosk
         model = self._get_model()
         rec = vosk.KaldiRecognizer(model, sample_rate)
-        rec.AcceptWaveform(pcm_bytes)
+        for chunk in chunks:
+            if chunk:
+                rec.AcceptWaveform(chunk)
         res = json.loads(rec.FinalResult())
         return res.get("text", "").strip()
 
@@ -772,11 +966,13 @@ class STTManager:
                  silence_timeout: float = DEFAULT_SILENCE_TIMEOUT,
                  noise_suppression: bool = True,
                  auto_punctuate: bool = True,
-                 auto_capitalize: bool = True):
+                 auto_capitalize: bool = True,
+                 filter_silence: bool = True):
         self.silence_timeout = silence_timeout
         self.noise_suppression = noise_suppression
         self.auto_punctuate = auto_punctuate
         self.auto_capitalize = auto_capitalize
+        self.filter_silence = filter_silence
 
         # Hardware & model detection
         if capture is False:
@@ -796,12 +992,12 @@ class STTManager:
         rec_ok, self.recognizer_msg = self.recognizer.is_available()
 
         self.noise_gate = NoiseGate()
+        self.vad = VoiceActivityDetector()
         self.silence_detector = SilenceDetector(silence_timeout=self.silence_timeout)
+        self.audio_buffer = AudioChunkBuffer(filter_silence=self.filter_silence)
 
         self._state = STTState.IDLE
         self._state_lock = threading.Lock()
-        self._audio_buffer: list[bytes] = []
-        self._buffer_lock = threading.Lock()
 
         # Thread-safe event queue consumed by GUI thread
         self.event_queue: queue.Queue = queue.Queue()
@@ -867,10 +1063,9 @@ class STTManager:
                 return False
             self._state = STTState.LISTENING
 
-        with self._buffer_lock:
-            self._audio_buffer.clear()
-
+        self.audio_buffer.clear()
         self.noise_gate.reset()
+        self.vad.reset()
         self.silence_detector.reset()
         self.event_queue.put(("state", STTState.LISTENING))
         if self.on_state_change:
@@ -920,8 +1115,7 @@ class STTManager:
                 self.capture.stop()
             except Exception:
                 pass
-        with self._buffer_lock:
-            self._audio_buffer.clear()
+        self.audio_buffer.clear()
         self._set_state(STTState.IDLE)
 
     def toggle_listening(self) -> bool:
@@ -940,23 +1134,23 @@ class STTManager:
         level = compute_rms(chunk)
         bars = compute_waveform_bars(chunk, num_bars=24)
 
-        # Calibrate noise floor
+        # Calibrate noise floor & run lightweight VAD boundary detection
         self.noise_gate.feed_calibration(level)
+        vad_active, vad_event = self.vad.process(
+            chunk, level=level, threshold=self.noise_gate.speech_threshold
+        )
 
-        # Noise suppression gating
-        processed_chunk = chunk
-        if self.noise_suppression:
-            processed_chunk = self.noise_gate.gate_pcm(chunk, level)
+        # Noise suppression gating & smart chunk buffering (filters silent intervals)
+        processed_chunk = self.noise_gate.gate_pcm(chunk, level) if self.noise_suppression else chunk
+        self.audio_buffer.push(processed_chunk, is_speech=vad_active, event=vad_event)
 
-        with self._buffer_lock:
-            self._audio_buffer.append(processed_chunk)
+        # Silence cutoff timing
+        _, timeout_triggered = self.silence_detector.feed(vad_active, now)
 
-        # Voice activity & silence detection
-        is_speech = self.noise_gate.is_speech(level)
-        _, timeout_triggered = self.silence_detector.feed(is_speech, now)
-
-        # Send level update to HUD visualizer
+        # Send level / VAD updates to HUD visualizer
         self.event_queue.put(("level", (level, bars)))
+        if vad_event in ("onset", "termination"):
+            self.event_queue.put(("vad", vad_event))
         if self.on_level:
             try:
                 self.on_level(level, bars)
@@ -969,16 +1163,13 @@ class STTManager:
 
     def _transcribe_worker(self):
         """Worker thread for offline transcription."""
-        with self._buffer_lock:
-            full_audio = b"".join(self._audio_buffer)
-            self._audio_buffer.clear()
-
-        if not full_audio:
+        chunks = list(self.audio_buffer.iter_chunks(chunk_size=DEFAULT_CHUNK_SIZE * DEFAULT_SAMPLE_WIDTH))
+        if not chunks:
             self._set_state(STTState.IDLE)
             return
 
         try:
-            raw_text = self.recognizer.recognize(full_audio, sample_rate=DEFAULT_SAMPLE_RATE)
+            raw_text = self.recognizer.recognize_stream(chunks, sample_rate=DEFAULT_SAMPLE_RATE)
             formatted_text = format_transcription(
                 raw_text,
                 auto_punctuate=self.auto_punctuate,
