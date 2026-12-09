@@ -35,6 +35,7 @@ Contributors can earn points on the leaderboard based on merged PRs tagged with:
 - 🎭 Multi-Persona System Prompt Studio & Custom AI Persona Switcher: Built-in specialized presets (Senior Code Reviewer, Python Architect, Academic Writing Tutor, Socratic Teacher, Debugging Specialist), per-conversation persona binding, temperature & context overrides, and JSON import/export (`personas.py`). Keyboard shortcut: `Ctrl+P`
 - 🔒 Local Encrypted Chat Vault & Automated Backup Scheduler: Client-side database encryption (PBKDF2-HMAC-SHA256 authenticated envelope) with master passphrase, session auto-lock timer, automated background backup scheduler (daily/weekly/manual) with retention rotation, one-click integrity verification, vacuum compaction, and restore wizard (`vault.py`). Keyboard shortcut: `Ctrl+L`
 - ⚔️ Multi-Model Side-by-Side Arena Comparison Mode: Concurrently dispatch prompts to two local models with dual streaming workers, live inference metrics evaluation (Time-to-First-Token, tokens/sec, latency, token count), error isolation, and one-click winner selection into conversation history (`arena.py`). Keyboard shortcut: `Ctrl+Shift+A`
+- 📋 Reusable Prompt Template Library & Variable Substitution Engine: Local starter and custom prompt templates with `{{variable}}` and `{{variable:default}}` placeholders, search/category filtering, auto-generated variable forms, live preview, JSON import/export, and CLI `/prompts` & `/use` commands (`prompt_library.py`, `prompt_dialog.py`). Keyboard shortcut: `Ctrl+T`
 - 📝 Persistent chat history
 - ➕ New Chat & Clear Current Chat options
 - 🌓 Dark and Light Mode support
@@ -67,8 +68,10 @@ JUGNU has two front ends, a desktop window and a terminal version, that share on
 | `personas.py` | Multi-persona system prompt studio, specialized presets, custom persona manager, and prompt injector |
 | `vault.py` | Local encrypted chat vault, authenticated encryption envelope, session auto-lock, and automated backup scheduler |
 | `arena.py` | Multi-model arena comparison mode with dual asynchronous streaming workers and live inference metrics |
+| `prompt_library.py` | Reusable prompt template library storage, `{{variable}}` extraction/substitution, and JSON import/export |
+| `prompt_dialog.py` | Desktop Prompt Library dialog with category/search filtering, dynamic variable form, and live preview |
 | `history_lock.py` | Stops two windows from using the same chat history |
-| `tests/` | Automated tests (`test_core.py` covers core, `test_stt.py` covers voice dictation, `test_exporter.py` covers export, `test_personas.py` covers personas, `test_vault.py` covers encrypted vault, `test_arena.py` covers arena comparison) |
+| `tests/` | Automated tests (`test_core.py`, `test_stt.py`, `test_exporter.py`, `test_personas.py`, `test_vault.py`, `test_arena.py`, `test_prompt_library.py`) |
 
 If something must behave the same in the window and in the terminal, it belongs in `core.py`. Wording and layout stay in the file that shows them.
 

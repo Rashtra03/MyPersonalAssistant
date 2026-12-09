@@ -15,6 +15,7 @@ jugnu_history.enc
 jugnu_history.enc.*
 jugnu_settings.json
 jugnu_personas.json
+prompts_library.json
 backups/
 
 # Environment variables / secrets

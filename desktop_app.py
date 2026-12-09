@@ -31,6 +31,8 @@ from exporter import (
 from personas import Persona, PersonaManager, BUILTIN_PERSONAS
 from vault import VaultManager
 from arena import ArenaSession, ArenaMetric
+from prompt_library import PromptLibraryManager
+from prompt_dialog import PromptLibraryDialog
 
 APP_TITLE = "JUGNU | Just an Unusually Genius Neural Utility"
 HISTORY_FILE = "jugnu_history.json"
@@ -355,6 +357,8 @@ class JugnuApp:
         self.persona_win = None
         self.arena_win = None
         self.arena_session = None
+        self.prompt_library = PromptLibraryManager()
+        self.prompt_win = None
 
         self.build_ui()
         self.bind_hotkeys()
@@ -369,6 +373,7 @@ class JugnuApp:
         self.apply_theme()
         self.update_persona_ui()
         self.update_vault_ui()
+        self.prompts_btn.configure(text=self.t("prompts_btn"))
         self.arena_btn.configure(text=self.t("arena_btn"))
         self.root.after(250, self.warm_up)
         self.poll_speech()
@@ -640,6 +645,9 @@ class JugnuApp:
         self.persona_studio_btn = Button(self.sidebar, command=self.open_persona_studio,
                                          relief="flat", pady=10)
         self.persona_studio_btn.pack(fill="x", padx=12, pady=(0, 8))
+        self.prompts_btn = Button(self.sidebar, command=self.open_prompt_library,
+                                  relief="flat", pady=10)
+        self.prompts_btn.pack(fill="x", padx=12, pady=(0, 8))
         self.vault_btn = Button(self.sidebar, command=self.open_vault_dialog,
                                 relief="flat", pady=10)
         self.vault_btn.pack(fill="x", padx=12, pady=(0, 8))
@@ -866,7 +874,8 @@ class JugnuApp:
         self.history_list.configure(bg=c["sidebar"], fg=c["text"],
                                     selectbackground=c["accent"], selectforeground="white")
         for btn in [self.new_btn, self.theme_btn, self.voice_btn, self.language_btn,
-                    self.voice_settings_btn, self.persona_studio_btn, self.vault_btn, self.arena_btn]:
+                    self.voice_settings_btn, self.persona_studio_btn, self.prompts_btn,
+                    self.vault_btn, self.arena_btn]:
             btn.configure(bg=c["accent"], fg="white", activebackground=c["accent2"],
                           activeforeground="white", cursor="hand2")
         self.voice_btn.configure(text=self.voice_button_text())
@@ -1140,6 +1149,8 @@ class JugnuApp:
         self.root.bind("<Control-L>", lambda _e: self.open_vault_dialog())
         self.root.bind("<Control-Shift-a>", lambda _e: self.open_arena_dialog())
         self.root.bind("<Control-Shift-A>", lambda _e: self.open_arena_dialog())
+        self.root.bind("<Control-t>", lambda _e: self.open_prompt_library())
+        self.root.bind("<Control-T>", lambda _e: self.open_prompt_library())
 
     def mic_button_text(self):
         if self.stt.is_listening:
@@ -1294,6 +1305,7 @@ class JugnuApp:
         self.update_voice_window()
         self.update_persona_ui()
         self.update_vault_ui()
+        self.prompts_btn.configure(text=self.t("prompts_btn"))
         self.arena_btn.configure(text=self.t("arena_btn"))
         self.language_btn.configure(text=self.t("language_btn", name=self.t("language_name")))
         self.theme_btn.configure(text=self.theme_button_text())
@@ -2697,6 +2709,30 @@ class JugnuApp:
         win.model_a_var = model_a_var
         win.model_b_var = model_b_var
         return win
+
+    def open_prompt_library(self):
+        """Open the Reusable Prompt Template Library dialog."""
+        if getattr(self, "prompt_win", None) and self.prompt_win.winfo_exists():
+            self.prompt_win.lift()
+            self.prompt_win.focus_force()
+            return self.prompt_win
+
+        def insert_into_input(text: str):
+            existing = self.input_box.get("1.0", "end-1c")
+            prefix = "\n" if existing.strip() else ""
+            self.input_box.insert(tk.INSERT, prefix + text)
+            self.input_box.see(tk.INSERT)
+            self.input_box.focus_set()
+
+        self.prompt_win = PromptLibraryDialog(
+            self.root,
+            manager=self.prompt_library,
+            colors=self.colors,
+            t_fn=self.t,
+            on_insert=insert_into_input,
+            button_cls=Button,
+        )
+        return self.prompt_win
 
     def clear_chat(self):
         chat = self.current_chat()
