@@ -17,6 +17,8 @@ jugnu_settings.json
 jugnu_personas.json
 prompts_library.json
 backups/
+jugnu_memory.json
+jugnu_tasks.json
 
 # Environment variables / secrets
 .env
