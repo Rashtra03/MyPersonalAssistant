@@ -21,6 +21,7 @@ from core import (
 )
 from prompt_library import PromptLibraryManager
 from pii_guard import GUARD_MODES, PIIGuard
+from snippet_shelf import SnippetShelfManager
 
 # calculate() and is_time_question() now live in core.py; they stay importable from here.
 __all__ = ["calculate", "is_time_question", "ask_ai", "run_assistant", "list_prompts", "use_prompt_template"]
@@ -210,6 +211,10 @@ def show_help():
     print("4. /prompts   - List reusable prompt templates")
     print("5. /use <name>- Fill variables & run a prompt template")
     print("6. /privacy <off|warn|redact> - Configure Privacy & PII Guard")
+    print("7. /snippets  - List saved/pinned code & answer snippets")
+    print("8. /snippet save [text] - Bookmark snippet or last answer")
+    print("9. help       - Show available commands")
+    print("10. bye       - Exit the assistant")
     print("7. help       - Show available commands")
     print("8. bye        - Exit the assistant")
     print("6. help       - Show available commands")
@@ -314,6 +319,13 @@ def use_prompt_template(manager: PromptLibraryManager, identifier: str):
 
 # ---------------- MAIN ASSISTANT ----------------
 
+def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGuard = None,
+                  snippet_manager: SnippetShelfManager = None):
+    greet()
+    manager = prompt_manager or PromptLibraryManager()
+    guard = pii_guard or PIIGuard()
+    shelf = snippet_manager or SnippetShelfManager()
+    last_answer = ""
 def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGuard = None):
     greet()
     manager = prompt_manager or PromptLibraryManager()
@@ -374,6 +386,27 @@ def run_assistant(model=None, persona_name="default", initial_files=None):
 
         elif command == "/use" or command.startswith("/use "):
             use_prompt_template(manager, user_input[4:].strip(), guard=guard)
+
+        # Snippet Shelf
+        elif command == "/snippets" or command.startswith("/snippets "):
+            q = user_input[9:].strip()
+            items = shelf.list_snippets(query=q)
+            if not items:
+                print("\n[Snippet Shelf] No snippets saved yet.")
+            else:
+                print("\nSaved Snippets:")
+                for s in items:
+                    pin = "[PIN] " if s.pinned else ""
+                    tags = (" #" + " #".join(s.tags)) if s.tags else ""
+                    print(f"  - {pin}{s.title} [{s.language}]{tags}")
+
+        elif command == "/snippet save" or command.startswith("/snippet save "):
+            raw_content = user_input[13:].strip() or last_answer
+            if not raw_content:
+                print("\n[Snippet Shelf] Nothing to save yet. Provide text or ask a question first.")
+            else:
+                snip = shelf.pin_from_message(raw_content)
+                print(f"\n[Snippet Shelf] Saved snippet: {snip.title} [{snip.language}]")
             use_prompt_template(manager, user_input[4:].strip())
         # Personas list
         elif command in ["personas", "/personas"]:
@@ -675,6 +708,7 @@ def run_assistant(model=None, persona_name="default", initial_files=None):
                 continue
             print("\nAssistant: Thinking...")
             answer = ask_ai(protected)
+            last_answer = answer
             print("\nAssistant:", answer)
             print(f"\nAssistant: Thinking ({active_model})...", flush=True)
             system_prompt = (active_persona.system_prompt + "\n\n") if active_persona and getattr(active_persona, "system_prompt", None) else SYSTEM_PROMPT

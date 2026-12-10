@@ -38,6 +38,7 @@ Contributors can earn points on the leaderboard based on merged PRs tagged with:
 - 📋 Reusable Prompt Template Library & Variable Substitution Engine: Local starter and custom prompt templates with `{{variable}}` and `{{variable:default}}` placeholders, search/category filtering, auto-generated variable forms, live preview, JSON import/export, and CLI `/prompts` & `/use` commands (`prompt_library.py`, `prompt_dialog.py`). Keyboard shortcut: `Ctrl+T`
 - 🛡️ Local PII Redaction & Sensitive Data Guard: 100% offline detection & deterministic reversible masking (`[EMAIL_1]`, `[API_KEY_1]`, etc.) for emails, phone numbers, IPv4 addresses, JWTs, API keys, Bearer tokens, private key headers, secret assignments, and high-entropy tokens across `off`, `warn`, and `redact` modes, with desktop shield toggle and CLI `/privacy <off|warn|redact>` (`pii_guard.py`)
 - ⛓️ Multi-Step Prompt Chaining & Local AI Pipeline Builder: Starter and custom multi-step workflows (`workflows.json`) with `{{input}}`, `{{prev_output}}`, and `{{step_N_output}}` variable chaining, optional per-step model/persona overrides, live progress streaming, mid-run cancellation, JSON import/export, and direct chat output insertion (`workflow_runner.py`, `workflow_dialog.py`). Keyboard shortcut: `Ctrl+Shift+W`
+- 📌 Smart Code & Answer Snippet Shelf: Pin code blocks or key assistant responses directly from bubbles, auto-detect language, organize with tags & pin-to-top, search/filter by keyword/language/tag, export to Markdown or TXT, and use `/snippets` & `/snippet save` in CLI (`snippet_shelf.py`, `snippet_dialog.py`). Keyboard shortcut: `Ctrl+Shift+S`
 - 📝 Persistent chat history
 - ➕ New Chat & Clear Current Chat options
 - 🌓 Dark and Light Mode support
@@ -75,6 +76,10 @@ JUGNU has a PySide6/Qt desktop interface and an optional terminal interface that
 | `pii_guard.py` | Local PII & secret detector with deterministic reversible token masking and `off`/`warn`/`redact` guard modes |
 | `workflow_runner.py` | Multi-step prompt chaining engine, local `workflows.json` persistence, JSON import/export, and sequential runner |
 | `workflow_dialog.py` | Desktop Workflow Pipeline Builder dialog with live per-step status and intermediate output inspection |
+| `snippet_shelf.py` | Smart snippet extraction, language detection, tagging, pinning, `snippets.json` storage, and `.md`/`.txt` export |
+| `snippet_dialog.py` | Desktop Snippet Shelf dialog with keyword/language/tag filtering, copy, insert, and export |
+| `history_lock.py` | Stops two windows from using the same chat history |
+| `tests/` | Automated tests (`test_core.py`, `test_stt.py`, `test_exporter.py`, `test_personas.py`, `test_vault.py`, `test_arena.py`, `test_prompt_library.py`, `test_pii_guard.py`, `test_workflow_runner.py`, `test_snippet_shelf.py`) |
 | `history_lock.py` | Stops two windows from using the same chat history |
 | `tests/` | Automated tests (`test_core.py`, `test_stt.py`, `test_exporter.py`, `test_personas.py`, `test_vault.py`, `test_arena.py`, `test_prompt_library.py`, `test_pii_guard.py`, `test_workflow_runner.py`) |
 | `history_lock.py` | Stops two windows from using the same chat history |
