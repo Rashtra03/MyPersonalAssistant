@@ -219,6 +219,16 @@ STRINGS = {
         "prompts_export_success": "Exported {count} template(s) to:\n{path}",
         "prompts_delete_confirm": "Permanently delete custom template “{name}”?",
         "prompts_validation_error": "Template Error: {error}",
+        # Privacy & PII Guard
+        "privacy_mode_off": "🛡 Guard: Off",
+        "privacy_mode_warn": "🛡 Guard: Warn",
+        "privacy_mode_redact": "🛡 Guard: Redact",
+        "privacy_warn_title": "Sensitive Data Detected",
+        "privacy_warn_body": "Potential sensitive items detected before sending:\n\n{summary}\n\nHow would you like to proceed?",
+        "privacy_redact_send_btn": "🛡 Redact & Send",
+        "privacy_send_raw_btn": "Send As-Is",
+        "privacy_cancel_btn": "Cancel",
+        "privacy_status_redacted": "Privacy Guard masked sensitive items: {summary}",
         # Replies shown when something goes wrong
         "error_empty_reply": "Sorry, I got an empty response. Please try again.",
         "error_invalid_response": "Ollama returned an invalid response. Please try again.",
@@ -439,6 +449,16 @@ STRINGS = {
         "prompts_export_success": "{count} template(s) yahan export ho gaye:\n{path}",
         "prompts_delete_confirm": "Custom template “{name}” ko permanently delete kar dein?",
         "prompts_validation_error": "Template Error: {error}",
+        # Privacy & PII Guard
+        "privacy_mode_off": "🛡 Guard: Band",
+        "privacy_mode_warn": "🛡 Guard: Warn",
+        "privacy_mode_redact": "🛡 Guard: Redact",
+        "privacy_warn_title": "Sensitive Data Mila Hai",
+        "privacy_warn_body": "Bhejne se pehle sensitive data detect hua:\n\n{summary}\n\nAap kya karna chahenge?",
+        "privacy_redact_send_btn": "🛡 Redact & Bhejo",
+        "privacy_send_raw_btn": "Aise Hi Bhejo",
+        "privacy_cancel_btn": "Cancel",
+        "privacy_status_redacted": "Privacy Guard ne sensitive data chhupaya: {summary}",
         # Replies shown when something goes wrong
         "error_empty_reply": "Sorry, mujhe empty response mila. Ek baar phir try karo.",
         "error_invalid_response": "Ollama se sahi jawab nahi mila. Ek baar phir try karo.",
