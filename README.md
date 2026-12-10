@@ -83,6 +83,8 @@ JUGNU has a PySide6/Qt desktop interface and an optional terminal interface that
 | `diagnostics_dialog.py` | Desktop Diagnostics & Benchmark Profiler HUD (`Ctrl+Shift+D`) |
 | `history_lock.py` | Stops two windows from using the same chat history |
 | `tests/` | Automated tests (`test_core.py`, `test_stt.py`, `test_exporter.py`, `test_personas.py`, `test_vault.py`, `test_arena.py`, `test_prompt_library.py`, `test_pii_guard.py`, `test_workflow_runner.py`, `test_snippet_shelf.py`, `test_diagnostics.py`) |
+| `history_lock.py` | Stops two windows from using the same chat history |
+| `tests/` | Automated tests (`test_core.py` covers core, `test_stt.py` covers voice dictation, `test_exporter.py` covers export, `test_personas.py` covers personas, `test_vault.py` covers encrypted vault, `test_arena.py` covers arena comparison) |
 
 If something must behave the same in the window and in the terminal, it belongs in `core.py`. Wording and layout stay in the file that shows them.
 | `stt.py` | Offline speech-to-text, push-to-talk controls, and real-time waveform display |
@@ -124,7 +126,7 @@ python -m pip install -r requirements.txt
 python desktop_app.py
 ```
 
-Prefer the terminal? Run `python assistant.py` instead. It uses the same core.
+Prefer the terminal? Run `python assistant.py` instead.
 
 ---
 
@@ -162,7 +164,7 @@ python -m pytest tests/test_calculator.py -v
 python -m pytest tests/test_time_question.py -v
 ```
 
-The test suite covers calculator operations, error handling, unsupported expressions, time/date question detection, and the shared core (`core.py`: building messages, talking to Ollama, and reporting errors).
+The test suite covers calculator operations, error handling, unsupported expressions, time/date question detection, the shared core (`core.py`: building messages, talking to Ollama, and reporting errors), the PySide6 app core (`jugnu_core.py`), and desktop UI workflows. Other tests cover voice, export, personas, the encrypted vault, arena mode and additional features. `test_calculator.py` and `test_time_question.py` are examples of focused test files; `test_qt_app.py` covers the Qt application.
 
 **Note:** Running the tests does not require starting the Ollama server. Qt window tests use `pytest-qt` and can run offscreen, so no visible window should open. Core application logic is also covered separately through `core.py` and `jugnu_core.py`.
 
