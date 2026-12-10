@@ -2104,6 +2104,7 @@ class JugnuWindow(QMainWindow):
         for btn in [self.new_btn, self.theme_btn, self.voice_btn, self.language_btn,
                     self.voice_settings_btn, self.persona_studio_btn, self.prompts_btn,
                     self.workflow_btn, self.vault_btn, self.arena_btn]:
+                    self.vault_btn, self.arena_btn]:
                     self.voice_settings_btn, self.persona_studio_btn, self.vault_btn]:
             btn.configure(bg=c["accent"], fg="white", activebackground=c["accent2"],
                           activeforeground="white", cursor="hand2")
