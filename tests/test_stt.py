@@ -1,13 +1,14 @@
 """Unit tests for the 100% Offline Local Speech-to-Text (STT) Engine."""
+import math
 import struct
 import time
 import pytest
 
 from stt import (
     STTManager, STTState,
-    compute_rms, compute_waveform_bars,
+    compute_rms, compute_waveform_bars, compute_zcr,
     format_transcription,
-    NoiseGate, SilenceDetector,
+    NoiseGate, SilenceDetector, VoiceActivityDetector, AudioChunkBuffer,
     MockAudioCapture, MockRecognizerBackend, FallbackRecognizerBackend,
     get_best_audio_capture, get_best_recognizer,
     DEFAULT_SAMPLE_RATE, DEFAULT_CHUNK_SIZE
@@ -296,6 +297,159 @@ def test_stt_manager_apply_settings():
 
     manager.apply_settings(silence_timeout=2.5, noise_suppression=False, auto_punctuate=False)
     assert manager.silence_timeout == 2.5
+    assert manager.silence_detector.silence_timeout == 2.5
     assert not manager.noise_suppression
     assert not manager.auto_punctuate
-    assert manager.silence_detector.silence_timeout == 2.5
+
+
+# ---------------------------------------------------------------------------
+# Voice Activity Detection (VAD) & Audio Chunk Buffering Tests (Issue #85)
+# ---------------------------------------------------------------------------
+
+def _pcm_tone(amplitude: float, freq: float = 220.0, n: int = 512) -> bytes:
+    samples = [int(amplitude * 32767.0 * math.sin(2 * math.pi * freq * i / 16000.0)) for i in range(n)]
+    return struct.pack(f"<{n}h", *samples)
+
+
+def test_compute_zcr():
+    assert compute_zcr(b"") == 0.0
+    assert compute_zcr(b"\x00" * 100) == 0.0
+    # Alternating sign every sample -> ZCR = 1.0
+    alt = struct.pack("<10h", *([10000, -10000] * 5))
+    assert compute_zcr(alt) == pytest.approx(1.0)
+
+
+def test_vad_onset_hangover_and_termination():
+    vad = VoiceActivityDetector(energy_threshold=0.05, onset_frames=2, hangover_frames=3)
+    silent = b"\x00" * 200
+    loud = _pcm_tone(0.4)
+
+    # Single-frame spike should NOT trigger onset
+    active, event = vad.process(loud)
+    assert not active and event == "silence"
+    active, event = vad.process(silent)
+    assert not active and event == "silence"
+    assert vad.onset_events == 0
+
+    # Two consecutive active frames trigger onset
+    assert vad.process(loud) == (False, "silence")
+    assert vad.process(loud) == (True, "onset")
+    assert vad.is_speech and vad.onset_events == 1
+
+    # Hangover keeps speech active for < hangover_frames
+    assert vad.process(silent) == (True, "speech")
+    assert vad.process(silent) == (True, "speech")
+    assert vad.is_speech
+
+    # Reaching hangover_frames emits termination
+    assert vad.process(silent) == (False, "termination")
+    assert not vad.is_speech and vad.termination_events == 1
+
+    vad.reset()
+    assert not vad.is_speech and vad.onset_events == 0 and vad.termination_events == 0
+
+
+def test_vad_zcr_filtering():
+    vad = VoiceActivityDetector(energy_threshold=0.05, onset_frames=1, use_zcr=True, zcr_range=(0.005, 0.5))
+    voice_like = _pcm_tone(0.4, freq=220.0)
+    static_noise = struct.pack("<200h", *([12000, -12000] * 100))  # ZCR=1.0
+
+    assert vad.process(static_noise) == (False, "silence")
+    assert vad.process(voice_like) == (True, "onset")
+
+
+def test_audio_chunk_buffer_lifecycle_and_silence_filtering():
+    buf = AudioChunkBuffer(pre_roll_chunks=2, max_bytes=200, filter_silence=True)
+    s1, s2, s3 = b"s1__", b"s2__", b"s3__"
+    v1, v2 = b"v1__", b"v2__"
+
+    # 3 silent chunks -> pre_roll retains last 2
+    assert buf.push(s1, is_speech=False, event="silence") is False
+    assert buf.push(s2, is_speech=False, event="silence") is False
+    assert buf.push(s3, is_speech=False, event="silence") is False
+    assert buf.stats()["filtered_silent_chunks"] == 3
+    assert buf.stats()["buffered_chunks"] == 0
+
+    # Speech onset promotes pre-roll (s2, s3) + appends v1
+    assert buf.push(v1, is_speech=True, event="onset") is True
+    assert buf.push(v2, is_speech=True, event="speech") is True
+    assert buf.stats()["filtered_silent_chunks"] == 1
+    assert buf.stats()["buffered_chunks"] == 4
+
+    drained = buf.drain_chunks()
+    assert drained == [s2, s3, v1, v2]
+    assert buf.stats()["buffered_bytes"] == 0
+
+
+def test_audio_chunk_buffer_iter_chunks_and_max_bytes():
+    buf = AudioChunkBuffer(pre_roll_chunks=0, max_bytes=10, filter_silence=True)
+    buf.push(b"123456", is_speech=True)
+    buf.push(b"abcdef", is_speech=True)  # Exceeds 10 bytes, evicts first chunk
+    assert buf.drain_bytes() == b"abcdef"
+
+    buf.push(b"1234", is_speech=True)
+    buf.push(b"5678", is_speech=True)
+    streamed = list(buf.iter_chunks(chunk_size=3))
+    assert streamed == [b"123", b"456", b"78"]
+
+
+def test_silence_detector_no_speech_timeout():
+    detector = SilenceDetector(silence_timeout=1.0, no_speech_timeout=0.5)
+    assert detector.feed(False, 10.0) == (False, False)
+    assert detector.feed(False, 10.4) == (False, False)
+    assert detector.feed(False, 10.55) == (False, True)
+
+
+def test_stt_manager_filters_silent_intervals_skips_inference():
+    called = []
+
+    class TrackingRecognizer(MockRecognizerBackend):
+        def recognize_stream(self, chunks, sample_rate=DEFAULT_SAMPLE_RATE):
+            called.append(list(chunks))
+            return super().recognize_stream(chunks, sample_rate=sample_rate)
+
+    rec = TrackingRecognizer("ok")
+    cap = MockAudioCapture(amplitude=0.0)  # Pure silence
+    manager = STTManager(capture=cap, recognizer=rec)
+    manager.start_listening()
+    time.sleep(0.15)
+    manager.stop_listening()
+    time.sleep(0.12)
+
+    assert called == []  # Recognizer inference was skipped completely for silent audio
+    stats = manager.audio_buffer.stats()
+    assert stats["total_chunks"] >= 2
+    assert stats["buffered_chunks"] == 0
+    assert stats["filtered_silent_chunks"] == stats["total_chunks"]
+    assert manager.state == STTState.IDLE
+
+
+def test_stt_manager_streams_buffered_speech_to_recognizer():
+    streamed_calls = []
+
+    class StreamTrackingRecognizer(MockRecognizerBackend):
+        def recognize_stream(self, chunks, sample_rate=DEFAULT_SAMPLE_RATE):
+            streamed_calls.append(list(chunks))
+            return super().recognize_stream(chunks, sample_rate=sample_rate)
+
+    rec = StreamTrackingRecognizer("speech captured cleanly")
+    manager = STTManager(capture=MockAudioCapture(amplitude=0.3), recognizer=rec)
+    manager._state = STTState.LISTENING
+
+    silent = b"\x00" * (DEFAULT_CHUNK_SIZE * 2)
+    speech = _pcm_tone(0.4, n=DEFAULT_CHUNK_SIZE)
+
+    for _ in range(4):
+        manager._handle_audio_chunk(silent)
+    for _ in range(3):
+        manager._handle_audio_chunk(speech)
+
+    stats = manager.audio_buffer.stats()
+    assert stats["total_chunks"] == 7
+    assert stats["filtered_silent_chunks"] >= 1
+    assert stats["buffered_chunks"] > 0
+
+    manager.stop_listening()
+    time.sleep(0.15)
+    assert len(streamed_calls) == 1
+    assert len(streamed_calls[0]) > 0
