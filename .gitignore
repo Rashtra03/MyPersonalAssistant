@@ -20,6 +20,8 @@ workflows.json
 snippets.json
 diagnostics_benchmarks.json
 backups/
+jugnu_memory.json
+jugnu_tasks.json
 
 # Environment variables / secrets
 .env
