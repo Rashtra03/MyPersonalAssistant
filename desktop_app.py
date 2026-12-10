@@ -724,6 +724,13 @@ class JugnuApp:
         except (FileNotFoundError, json.JSONDecodeError, OSError, AttributeError):
             return DEFAULT_GUARD_MODE
 
+    def load_privacy_setting(self):
+        try:
+            with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+                return PIIGuard.normalize_mode(json.load(f).get("privacy_mode"))
+        except (FileNotFoundError, json.JSONDecodeError, OSError, AttributeError):
+            return DEFAULT_GUARD_MODE
+
     def load_stt_prefs(self):
         auto_punct = True
         silence_detect = True
@@ -2301,6 +2308,9 @@ class JugnuWindow(QMainWindow):
                     self.voice_settings_btn, self.persona_studio_btn, self.prompts_btn,
                     self.workflow_btn, self.snippets_btn, self.vault_btn, self.arena_btn,
                     self.diagnostics_btn]:
+                    self.workflow_btn, self.snippets_btn, self.vault_btn, self.arena_btn]:
+                    self.workflow_btn, self.vault_btn, self.arena_btn]:
+                    self.vault_btn, self.arena_btn]:
                     self.voice_settings_btn, self.persona_studio_btn, self.vault_btn]:
             btn.configure(bg=c["accent"], fg="white", activebackground=c["accent2"],
                           activeforeground="white", cursor="hand2")
