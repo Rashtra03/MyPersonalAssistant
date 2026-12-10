@@ -36,6 +36,8 @@ from prompt_dialog import PromptLibraryDialog
 from pii_guard import PIIGuard, DEFAULT_GUARD_MODE
 from workflow_runner import WorkflowManager
 from workflow_dialog import WorkflowPipelineDialog
+from snippet_shelf import SnippetShelfManager
+from snippet_dialog import SnippetShelfDialog
 
 APP_TITLE = "JUGNU | Just an Unusually Genius Neural Utility"
 HISTORY_FILE = "jugnu_history.json"
@@ -366,6 +368,8 @@ class JugnuApp:
         self.pii_guard = PIIGuard(mode=self.privacy_mode)
         self.workflow_manager = WorkflowManager()
         self.workflow_win = None
+        self.snippet_shelf = SnippetShelfManager()
+        self.snippet_win = None
 
         self.build_ui()
         self.bind_hotkeys()
@@ -382,6 +386,7 @@ class JugnuApp:
         self.update_vault_ui()
         self.prompts_btn.configure(text=self.t("prompts_btn"))
         self.workflow_btn.configure(text=self.t("workflow_btn"))
+        self.snippets_btn.configure(text=self.t("snippets_btn"))
         self.arena_btn.configure(text=self.t("arena_btn"))
         self.root.after(250, self.warm_up)
         self.poll_speech()
@@ -667,6 +672,9 @@ class JugnuApp:
         self.workflow_btn = Button(self.sidebar, command=self.open_workflow_dialog,
                                    relief="flat", pady=10)
         self.workflow_btn.pack(fill="x", padx=12, pady=(0, 8))
+        self.snippets_btn = Button(self.sidebar, command=self.open_snippet_shelf,
+                                   relief="flat", pady=10)
+        self.snippets_btn.pack(fill="x", padx=12, pady=(0, 8))
         self.vault_btn = Button(self.sidebar, command=self.open_vault_dialog,
                                 relief="flat", pady=10)
         self.vault_btn.pack(fill="x", padx=12, pady=(0, 8))
@@ -898,7 +906,7 @@ class JugnuApp:
                                     selectbackground=c["accent"], selectforeground="white")
         for btn in [self.new_btn, self.theme_btn, self.voice_btn, self.language_btn,
                     self.voice_settings_btn, self.persona_studio_btn, self.prompts_btn,
-                    self.workflow_btn, self.vault_btn, self.arena_btn]:
+                    self.workflow_btn, self.snippets_btn, self.vault_btn, self.arena_btn]:
             btn.configure(bg=c["accent"], fg="white", activebackground=c["accent2"],
                           activeforeground="white", cursor="hand2")
         self.voice_btn.configure(text=self.voice_button_text())
@@ -1180,6 +1188,8 @@ class JugnuApp:
         self.root.bind("<Control-T>", lambda _e: self.open_prompt_library())
         self.root.bind("<Control-Shift-w>", lambda _e: self.open_workflow_dialog())
         self.root.bind("<Control-Shift-W>", lambda _e: self.open_workflow_dialog())
+        self.root.bind("<Control-Shift-s>", lambda _e: self.open_snippet_shelf())
+        self.root.bind("<Control-Shift-S>", lambda _e: self.open_snippet_shelf())
 
     def mic_button_text(self):
         if self.stt.is_listening:
@@ -1336,6 +1346,7 @@ class JugnuApp:
         self.update_vault_ui()
         self.prompts_btn.configure(text=self.t("prompts_btn"))
         self.workflow_btn.configure(text=self.t("workflow_btn"))
+        self.snippets_btn.configure(text=self.t("snippets_btn"))
         self.arena_btn.configure(text=self.t("arena_btn"))
         self.language_btn.configure(text=self.t("language_btn", name=self.t("language_name")))
         self.theme_btn.configure(text=self.theme_button_text())
@@ -2794,6 +2805,50 @@ class JugnuApp:
         )
         return self.workflow_win
 
+    def open_snippet_shelf(self):
+        """Open the Smart Code & Answer Snippet Shelf dialog."""
+        if getattr(self, "snippet_win", None) and self.snippet_win.winfo_exists():
+            self.snippet_win.lift()
+            self.snippet_win.focus_force()
+            self.snippet_win.refresh_list(keep_selection=True)
+            return self.snippet_win
+
+        def insert_snippet(text: str):
+            existing = self.input_box.get("1.0", "end-1c")
+            prefix = "\n" if existing.strip() else ""
+            self.input_box.insert(tk.INSERT, prefix + text)
+            self.input_box.see(tk.INSERT)
+            self.input_box.focus_set()
+
+        self.snippet_win = SnippetShelfDialog(
+            self.root,
+            manager=self.snippet_shelf,
+            colors=self.colors,
+            t_fn=self.t,
+            on_insert=insert_snippet,
+            button_cls=Button,
+        )
+        return self.snippet_win
+
+    def pin_message_snippet(self, text, button=None):
+        """Pin an assistant answer or its primary code block to the Snippet Shelf."""
+        chat = self.current_chat()
+        cid = chat.get("id") if chat else None
+        snip = self.snippet_shelf.pin_from_message(text, source_chat_id=cid)
+        self.set_status("snippet_saved_status", title=snip.title)
+        if getattr(self, "snippet_win", None) and self.snippet_win.winfo_exists():
+            self.snippet_win.refresh_list(select_id=snip.id)
+        if button is not None:
+            try:
+                button.configure(text=self.t("snippet_pinned_bubble_btn"),
+                                 fg="#10B981" if self.dark_mode else "#059669")
+                self.root.after(1500, lambda: button.winfo_exists() and button.configure(
+                    text=self.t("snippet_pin_bubble_btn"), fg=self.colors["muted"]
+                ))
+            except tk.TclError:
+                pass
+        return snip
+
     def clear_chat(self):
         chat = self.current_chat()
         if not chat or not chat.get("messages"):
@@ -3021,6 +3076,16 @@ class JugnuApp:
                              cursor="hand2", padx=6, pady=1)
         copy_btn.pack(side="right", padx=(8, 0))
         copy_btn.configure(command=lambda t=text, b=copy_btn: self.copy_to_clipboard(t, b))
+
+        if not is_user:
+            pin_btn = Button(header, text=self.t("snippet_pin_bubble_btn"), font=("Segoe UI", 8, "bold"),
+                             relief="flat", bd=0, highlightthickness=0,
+                             bg=bubble["bg"], fg=c["muted"],
+                             activebackground=c["border"], activeforeground=c["accent"],
+                             cursor="hand2", padx=6, pady=1)
+            pin_btn.pack(side="right", padx=(4, 0))
+            pin_btn.configure(command=lambda t=text, b=pin_btn: self.pin_message_snippet(t, b))
+            bubble.pin_btn = pin_btn
 
         hover_bg = c["border"]
 
