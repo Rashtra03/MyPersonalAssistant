@@ -19,6 +19,10 @@ from core import (
     is_time_question,
     local_now,
 )
+from prompt_library import PromptLibraryManager
+
+# calculate() and is_time_question() now live in core.py; they stay importable from here.
+__all__ = ["calculate", "is_time_question", "ask_ai", "run_assistant", "list_prompts", "use_prompt_template"]
 from analytics import SessionAnalytics
 from context_ingest import (
     AttachedDocument,
@@ -199,6 +203,13 @@ def show_shortcuts():
 
 def show_help():
     print("\nAvailable commands:")
+    print("1. time       - Show current time")
+    print("2. date       - Show today's date")
+    print("3. calculate  - Calculate a mathematical expression")
+    print("4. /prompts   - List reusable prompt templates")
+    print("5. /use <name>- Fill variables & run a prompt template")
+    print("6. help       - Show available commands")
+    print("7. bye        - Exit the assistant")
     print("1. time                  - Show current time")
     print("2. date                  - Show today's date")
     print("3. calculate <expr>      - Calculate a mathematical expression")
@@ -209,8 +220,66 @@ def show_help():
     print("\nYou can also ask any general question.")
 
 
+def list_prompts(manager: PromptLibraryManager, query: str = ""):
+    """Print available prompt templates in CLI."""
+    templates = manager.list_templates(query=query or None)
+    if not templates:
+        print("\nAssistant: No matching prompt templates found.")
+        return
+    print("\nPrompt Templates:")
+    for tpl in templates:
+        vars_str = ", ".join(
+            f"{v['name']}:{v['default']}" if v["default"] is not None else v["name"]
+            for v in tpl.variables
+        ) or "none"
+        print(f"  - {tpl.name} [{tpl.category}] (vars: {vars_str})")
+        if tpl.description:
+            print(f"      {tpl.description}")
+
+
+def use_prompt_template(manager: PromptLibraryManager, identifier: str):
+    """Interactively fill template variables and submit rendered prompt to Ollama."""
+    if not identifier.strip():
+        print("\nAssistant: Usage: /use <template_name>")
+        return
+    tpl = manager.get_template(identifier)
+    if tpl is None:
+        print(f"\nAssistant: Template '{identifier}' not found. Type '/prompts' to see available templates.")
+        return
+
+    print(f"\nUsing template: {tpl.name} [{tpl.category}]")
+    values = {}
+    for var in tpl.variables:
+        name = str(var["name"])
+        default = var["default"]
+        if default is not None:
+            raw = input(f"  {name} [default: {default}]: ").strip()
+            values[name] = raw if raw else default
+        else:
+            while True:
+                raw = input(f"  {name} (required): ").strip()
+                if raw.lower() == "/cancel":
+                    print("\nAssistant: Cancelled template.")
+                    return
+                if raw:
+                    values[name] = raw
+                    break
+                print("  Value is required (or type '/cancel').")
+
+    rendered = tpl.render(values)
+    print("\n--- Rendered Prompt ---")
+    print(rendered)
+    print("-----------------------")
+    print("\nAssistant: Thinking...")
+    answer = ask_ai(rendered)
+    print("\nAssistant:", answer)
+
+
 # ---------------- MAIN ASSISTANT ----------------
 
+def run_assistant(prompt_manager: PromptLibraryManager = None):
+    greet()
+    manager = prompt_manager or PromptLibraryManager()
 def run_assistant(model=None, persona_name="default", initial_files=None):
     active_persona = get_persona(persona_name)
     active_model = resolve_active_model(model or DEFAULT_MODEL)
@@ -247,6 +316,12 @@ def run_assistant(model=None, persona_name="default", initial_files=None):
         elif command == "help":
             show_help()
 
+        # Prompt Library
+        elif command == "/prompts" or command.startswith("/prompts "):
+            list_prompts(manager, user_input[8:].strip())
+
+        elif command == "/use" or command.startswith("/use "):
+            use_prompt_template(manager, user_input[4:].strip())
         # Personas list
         elif command in ["personas", "/personas"]:
             print("\nAvailable Personas:")
