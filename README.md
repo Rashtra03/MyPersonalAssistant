@@ -110,7 +110,7 @@ python -m pip install -r requirements.txt
 python desktop_app.py
 ```
 
-Prefer the terminal? Run `python assistant.py` instead. It uses the same core.
+Prefer the terminal? Run `python assistant.py` instead.
 
 ---
 
@@ -148,7 +148,7 @@ python -m pytest tests/test_calculator.py -v
 python -m pytest tests/test_time_question.py -v
 ```
 
-The test suite covers calculator operations, error handling, unsupported expressions, time/date question detection, and the shared core (`core.py`: building messages, talking to Ollama, and reporting errors).
+The test suite covers calculator operations, error handling, unsupported expressions, time/date question detection, the shared core (`core.py`: building messages, talking to Ollama, and reporting errors), the PySide6 app core (`jugnu_core.py`), and desktop UI workflows. Other tests cover voice, export, personas, the encrypted vault, arena mode and additional features. `test_calculator.py` and `test_time_question.py` are examples of focused test files; `test_qt_app.py` covers the Qt application.
 
 **Note:** Running the tests does not require starting the Ollama server. Qt window tests use `pytest-qt` and can run offscreen, so no visible window should open. Core application logic is also covered separately through `core.py` and `jugnu_core.py`.
 
