@@ -38,6 +38,8 @@ from workflow_runner import WorkflowManager
 from workflow_dialog import WorkflowPipelineDialog
 from snippet_shelf import SnippetShelfManager
 from snippet_dialog import SnippetShelfDialog
+from diagnostics import DiagnosticsManager
+from diagnostics_dialog import DiagnosticsDialog
 
 APP_TITLE = "JUGNU | Just an Unusually Genius Neural Utility"
 HISTORY_FILE = "jugnu_history.json"
@@ -370,6 +372,8 @@ class JugnuApp:
         self.workflow_win = None
         self.snippet_shelf = SnippetShelfManager()
         self.snippet_win = None
+        self.diagnostics_manager = DiagnosticsManager()
+        self.diagnostics_win = None
 
         self.build_ui()
         self.bind_hotkeys()
@@ -388,6 +392,7 @@ class JugnuApp:
         self.workflow_btn.configure(text=self.t("workflow_btn"))
         self.snippets_btn.configure(text=self.t("snippets_btn"))
         self.arena_btn.configure(text=self.t("arena_btn"))
+        self.diagnostics_btn.configure(text=self.t("diag_btn"))
         self.root.after(250, self.warm_up)
         self.poll_speech()
         self.poll_stt()
@@ -681,6 +686,9 @@ class JugnuApp:
         self.arena_btn = Button(self.sidebar, command=self.open_arena_dialog,
                                 relief="flat", pady=10)
         self.arena_btn.pack(fill="x", padx=12, pady=(0, 8))
+        self.diagnostics_btn = Button(self.sidebar, command=self.open_diagnostics_dialog,
+                                      relief="flat", pady=10)
+        self.diagnostics_btn.pack(fill="x", padx=12, pady=(0, 8))
         self.language_btn = Button(self.sidebar, command=self.toggle_language,
                                       relief="flat", pady=10)
         self.language_btn.pack(fill="x", padx=12, pady=(0, 8))
@@ -906,7 +914,8 @@ class JugnuApp:
                                     selectbackground=c["accent"], selectforeground="white")
         for btn in [self.new_btn, self.theme_btn, self.voice_btn, self.language_btn,
                     self.voice_settings_btn, self.persona_studio_btn, self.prompts_btn,
-                    self.workflow_btn, self.snippets_btn, self.vault_btn, self.arena_btn]:
+                    self.workflow_btn, self.snippets_btn, self.vault_btn, self.arena_btn,
+                    self.diagnostics_btn]:
             btn.configure(bg=c["accent"], fg="white", activebackground=c["accent2"],
                           activeforeground="white", cursor="hand2")
         self.voice_btn.configure(text=self.voice_button_text())
@@ -1190,6 +1199,8 @@ class JugnuApp:
         self.root.bind("<Control-Shift-W>", lambda _e: self.open_workflow_dialog())
         self.root.bind("<Control-Shift-s>", lambda _e: self.open_snippet_shelf())
         self.root.bind("<Control-Shift-S>", lambda _e: self.open_snippet_shelf())
+        self.root.bind("<Control-Shift-d>", lambda _e: self.open_diagnostics_dialog())
+        self.root.bind("<Control-Shift-D>", lambda _e: self.open_diagnostics_dialog())
 
     def mic_button_text(self):
         if self.stt.is_listening:
@@ -1348,6 +1359,7 @@ class JugnuApp:
         self.workflow_btn.configure(text=self.t("workflow_btn"))
         self.snippets_btn.configure(text=self.t("snippets_btn"))
         self.arena_btn.configure(text=self.t("arena_btn"))
+        self.diagnostics_btn.configure(text=self.t("diag_btn"))
         self.language_btn.configure(text=self.t("language_btn", name=self.t("language_name")))
         self.theme_btn.configure(text=self.theme_button_text())
         self.header_title.configure(text=self.t("header_title"))
@@ -2848,6 +2860,22 @@ class JugnuApp:
             except tk.TclError:
                 pass
         return snip
+
+    def open_diagnostics_dialog(self):
+        """Open the Offline Model Health, Latency Benchmark & Resource Profiler dialog."""
+        if getattr(self, "diagnostics_win", None) and self.diagnostics_win.winfo_exists():
+            self.diagnostics_win.lift()
+            self.diagnostics_win.focus_force()
+            return self.diagnostics_win
+
+        self.diagnostics_win = DiagnosticsDialog(
+            self.root,
+            manager=self.diagnostics_manager,
+            colors=self.colors,
+            t_fn=self.t,
+            button_cls=Button,
+        )
+        return self.diagnostics_win
 
     def clear_chat(self):
         chat = self.current_chat()
