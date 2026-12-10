@@ -19,6 +19,8 @@ prompts_library.json
 workflows.json
 snippets.json
 backups/
+jugnu_memory.json
+jugnu_tasks.json
 
 # Environment variables / secrets
 .env
