@@ -38,6 +38,7 @@ from vault import VaultManager
 from arena import ArenaSession, ArenaMetric
 from prompt_library import PromptLibraryManager
 from prompt_dialog import PromptLibraryDialog
+from pii_guard import PIIGuard, DEFAULT_GUARD_MODE
 
 APP_TITLE = "JUGNU | Just an Unusually Genius Neural Utility"
 HISTORY_FILE = "jugnu_history.json"
@@ -496,6 +497,8 @@ class JugnuApp:
         self.arena_session = None
         self.prompt_library = PromptLibraryManager()
         self.prompt_win = None
+        self.privacy_mode = self.load_privacy_setting()
+        self.pii_guard = PIIGuard(mode=self.privacy_mode)
 
         self.build_ui()
         self.bind_hotkeys()
@@ -518,6 +521,13 @@ class JugnuApp:
         self.update_vault_ui()
         self.prompts_btn.configure(text=self.t("prompts_btn"))
         self.arena_btn.configure(text=self.t("arena_btn"))
+
+    def load_privacy_setting(self):
+        try:
+            with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+                return PIIGuard.normalize_mode(json.load(f).get("privacy_mode"))
+        except (FileNotFoundError, json.JSONDecodeError, OSError, AttributeError):
+            return DEFAULT_GUARD_MODE
 
     def load_stt_prefs(self):
         auto_punct = True
@@ -557,6 +567,7 @@ class JugnuApp:
                     "stt_silence_timeout": getattr(self, "stt_silence_timeout", DEFAULT_SILENCE_TIMEOUT),
                     "stt_noise_suppression": getattr(self, "stt_noise_suppression", True),
                     "stt_hotkey": getattr(self, "stt_hotkey", DEFAULT_HOTKEY),
+                    "privacy_mode": getattr(self, "privacy_mode", DEFAULT_GUARD_MODE),
                 }, f)
         except OSError:
             pass
@@ -698,6 +709,10 @@ class JugnuApp:
         self.mic_btn.pack(side="right", padx=(0, 8))
         self.mic_btn.bind("<ButtonPress-1>", self.on_mic_btn_press)
         self.mic_btn.bind("<ButtonRelease-1>", self.on_mic_btn_release)
+
+        self.privacy_btn = Button(self.input_row, command=self.toggle_privacy_mode,
+                                  relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=12)
+        self.privacy_btn.pack(side="right", padx=(0, 8))
 
         self.send_btn = Button(self.input_row, command=self.send_message,
                                relief="flat", font=("Segoe UI", 10, "bold"), padx=18, pady=12)
@@ -2092,6 +2107,10 @@ class JugnuWindow(QMainWindow):
         self.mic_btn.configure(bg=mic_bg, fg="white", activebackground=c["accent2"],
                                activeforeground="white", cursor="hand2")
         self.waveform_hud.set_theme(c)
+        priv_bg = c["sidebar"] if self.privacy_mode == "off" else c["panel"]
+        priv_fg = c["muted"] if self.privacy_mode == "off" else c["accent"]
+        self.privacy_btn.configure(bg=priv_bg, fg=priv_fg, activebackground=c["border"],
+                                   activeforeground=c["text"], cursor="hand2")
         self.send_btn.configure(bg=c["accent"], fg="white", activebackground=c["accent2"],
                                 activeforeground="white", cursor="hand2")
         self.theme_btn.configure(text=self.theme_button_text())
@@ -2749,6 +2768,7 @@ class JugnuWindow(QMainWindow):
         self.header_title.configure(text=self.t("header_title"))
         self.export_btn.configure(text=self.t("export_btn"))
         self.send_btn.configure(text=self.t("send_btn"))
+        self.privacy_btn.configure(text=self.privacy_button_text())
         self.mic_btn.configure(text=self.mic_button_text())
         self.waveform_hud.set_texts(
             status_text=self.t("mic_hud_listening"),
@@ -4770,6 +4790,36 @@ class JugnuWindow(QMainWindow):
                 if hasattr(self, "tts"):
                     self.tts.speak(plain_text(final_text))
 
+    def send_message(self, _event=None):
+        if self.busy:
+            return "break"
+        user_text = self.input_box.get("1.0", "end").strip()
+        if not user_text:
+            return "break"
+        user_text = self._apply_privacy_guard(user_text)
+        if user_text is None:
+            return "break"
+        if self.stt.is_listening:
+            self.stt.cancel_listening()
+        self.tts.stop()  # A new message interrupts any reply still being read aloud.
+        chat = self.current_chat()
+        if not chat:
+            self.make_draft()
+            chat = self.current_chat()
+        if self.draft_chat and chat.get("id") == self.draft_chat.get("id"):
+            self.chats.append(self.draft_chat)
+            self.draft_chat = None
+        if chat.get("title") == "New Chat":
+            chat["title"] = user_text[:34]
+        time_now = message_time_text()
+        chat["messages"].append({"role": "user", "content": user_text, "time": time_now})
+        self.input_box.delete("1.0", "end")
+        self.add_bubble("user", user_text, timestamp=time_now)
+        self.refresh_history_list()
+        self.save_history()
+        self.busy = True
+        self.send_btn.configure(state="disabled")
+        self.set_status("status_thinking")
         elif chat and chat.get("id") == self.current_id and final_text:
             self.add_bubble("assistant", final_text, timestamp=timestamp)
             if hasattr(self, "canvas"):
@@ -4831,6 +4881,70 @@ class JugnuWindow(QMainWindow):
     def open_pull_dialog(self):
         dialog = ModelPullDialog(self)
         dialog.exec()
+
+    def privacy_button_text(self):
+        return self.t(f"privacy_mode_{self.pii_guard.mode}")
+
+    def toggle_privacy_mode(self):
+        self.privacy_mode = self.pii_guard.cycle_mode()
+        self.save_settings()
+        self.privacy_btn.configure(text=self.privacy_button_text())
+        self.apply_theme()
+
+    def confirm_pii_action(self, matches):
+        """Show modal warning dialog allowing 'Redact & Send', 'Send As-Is', or 'Cancel'."""
+        c = self.colors
+        win = tk.Toplevel(self.root)
+        win.title("🛡 " + self.t("privacy_warn_title"))
+        win.geometry("430x210")
+        win.resizable(False, False)
+        win.transient(self.root)
+        win.grab_set()
+        win.configure(bg=c["panel"])
+
+        choice = ["cancel"]
+        summary = self.pii_guard.format_summary(matches)
+        tk.Label(win, text="🛡  " + self.t("privacy_warn_title"),
+                 font=("Segoe UI", 11, "bold"), bg=c["panel"], fg=c["accent2"]).pack(anchor="w", padx=18, pady=(14, 6))
+        tk.Label(win, text=self.t("privacy_warn_body", summary=summary),
+                 font=("Segoe UI", 9), bg=c["panel"], fg=c["text"], justify="left", wraplength=390).pack(anchor="w", padx=18, pady=(0, 14))
+
+        row = tk.Frame(win, bg=c["panel"])
+        row.pack(fill="x", padx=18)
+
+        def pick(val: str):
+            choice[0] = val
+            win.destroy()
+
+        Button(row, text=self.t("privacy_redact_send_btn"), command=lambda: pick("redact"),
+               bg=c["accent"], fg="white", relief="flat", padx=10, pady=5, cursor="hand2").pack(side="left", padx=(0, 6))
+        Button(row, text=self.t("privacy_send_raw_btn"), command=lambda: pick("send"),
+               bg=c["sidebar"], fg=c["text"], relief="flat", padx=10, pady=5, cursor="hand2").pack(side="left", padx=(0, 6))
+        Button(row, text=self.t("privacy_cancel_btn"), command=lambda: pick("cancel"),
+               bg=c["danger"], fg=c["accent2"], relief="flat", padx=10, pady=5, cursor="hand2").pack(side="right")
+
+        win.protocol("WM_DELETE_WINDOW", lambda: pick("cancel"))
+        win.wait_window()
+        return choice[0]
+
+    def _apply_privacy_guard(self, user_text: str):
+        if self.pii_guard.mode == "off":
+            return user_text
+        matches = self.pii_guard.scan(user_text)
+        if not matches:
+            return user_text
+        if self.pii_guard.mode == "redact":
+            res = self.pii_guard.redact(user_text)
+            self.set_status("privacy_status_redacted", summary=self.pii_guard.format_summary(matches))
+            return res.redacted_text
+        action = self.confirm_pii_action(matches)
+        if action == "cancel":
+            return None
+        if action == "redact":
+            res = self.pii_guard.redact(user_text)
+            self.set_status("privacy_status_redacted", summary=self.pii_guard.format_summary(matches))
+            return res.redacted_text
+        return user_text
 
     def ask_ollama(self, chat_id):
         # The worker gets a copy, so it never reads the list while the GUI changes it.

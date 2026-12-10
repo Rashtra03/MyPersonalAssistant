@@ -20,6 +20,7 @@ from core import (
     local_now,
 )
 from prompt_library import PromptLibraryManager
+from pii_guard import GUARD_MODES, PIIGuard
 
 # calculate() and is_time_question() now live in core.py; they stay importable from here.
 __all__ = ["calculate", "is_time_question", "ask_ai", "run_assistant", "list_prompts", "use_prompt_template"]
@@ -208,6 +209,9 @@ def show_help():
     print("3. calculate  - Calculate a mathematical expression")
     print("4. /prompts   - List reusable prompt templates")
     print("5. /use <name>- Fill variables & run a prompt template")
+    print("6. /privacy <off|warn|redact> - Configure Privacy & PII Guard")
+    print("7. help       - Show available commands")
+    print("8. bye        - Exit the assistant")
     print("6. help       - Show available commands")
     print("7. bye        - Exit the assistant")
     print("1. time                  - Show current time")
@@ -218,6 +222,33 @@ def show_help():
     print("18. help                 - Show available commands")
     print("19. bye                  - Exit the assistant")
     print("\nYou can also ask any general question.")
+
+
+def apply_cli_privacy_guard(guard: PIIGuard, text: str):
+    """Apply configured PII Guard mode to a prompt before sending to Ollama."""
+    if guard.mode == "off":
+        return text
+    matches = guard.scan(text)
+    if not matches:
+        return text
+    summary = guard.format_summary(matches)
+    if guard.mode == "redact":
+        res = guard.redact(text)
+        print(f"\n[Privacy Guard] Redacted sensitive data: {summary}")
+        return res.redacted_text
+    # Warn mode
+    choice = input(
+        f"\n[Privacy Guard] Detected sensitive data ({summary}). "
+        "(R)edact & send / (S)end as-is / (C)ancel [R]: "
+    ).strip().lower()
+    if choice in ("c", "cancel"):
+        print("\nAssistant: Cancelled prompt.")
+        return None
+    if choice in ("s", "send", "as-is"):
+        return text
+    res = guard.redact(text)
+    print(f"[Privacy Guard] Redacted: {summary}")
+    return res.redacted_text
 
 
 def list_prompts(manager: PromptLibraryManager, query: str = ""):
@@ -237,6 +268,8 @@ def list_prompts(manager: PromptLibraryManager, query: str = ""):
             print(f"      {tpl.description}")
 
 
+def use_prompt_template(manager: PromptLibraryManager, identifier: str,
+                        guard: PIIGuard = None):
 def use_prompt_template(manager: PromptLibraryManager, identifier: str):
     """Interactively fill template variables and submit rendered prompt to Ollama."""
     if not identifier.strip():
@@ -270,6 +303,10 @@ def use_prompt_template(manager: PromptLibraryManager, identifier: str):
     print("\n--- Rendered Prompt ---")
     print(rendered)
     print("-----------------------")
+    if guard is not None:
+        rendered = apply_cli_privacy_guard(guard, rendered)
+        if rendered is None:
+            return
     print("\nAssistant: Thinking...")
     answer = ask_ai(rendered)
     print("\nAssistant:", answer)
@@ -277,6 +314,10 @@ def use_prompt_template(manager: PromptLibraryManager, identifier: str):
 
 # ---------------- MAIN ASSISTANT ----------------
 
+def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGuard = None):
+    greet()
+    manager = prompt_manager or PromptLibraryManager()
+    guard = pii_guard or PIIGuard()
 def run_assistant(prompt_manager: PromptLibraryManager = None):
     greet()
     manager = prompt_manager or PromptLibraryManager()
@@ -316,11 +357,23 @@ def run_assistant(model=None, persona_name="default", initial_files=None):
         elif command == "help":
             show_help()
 
+        # Privacy Guard
+        elif command == "/privacy" or command.startswith("/privacy "):
+            arg = user_input[8:].strip().lower()
+            if not arg:
+                print(f"\n[Privacy Guard] Current mode: {guard.mode} (options: {', '.join(GUARD_MODES)})")
+            elif arg in GUARD_MODES:
+                guard.set_mode(arg)
+                print(f"\n[Privacy Guard] Mode set to: {guard.mode}")
+            else:
+                print(f"\n[Privacy Guard] Unknown mode '{arg}'. Use: {', '.join(GUARD_MODES)}")
+
         # Prompt Library
         elif command == "/prompts" or command.startswith("/prompts "):
             list_prompts(manager, user_input[8:].strip())
 
         elif command == "/use" or command.startswith("/use "):
+            use_prompt_template(manager, user_input[4:].strip(), guard=guard)
             use_prompt_template(manager, user_input[4:].strip())
         # Personas list
         elif command in ["personas", "/personas"]:
@@ -617,6 +670,12 @@ def run_assistant(model=None, persona_name="default", initial_files=None):
 
         # General AI question
         else:
+            protected = apply_cli_privacy_guard(guard, user_input)
+            if protected is None:
+                continue
+            print("\nAssistant: Thinking...")
+            answer = ask_ai(protected)
+            print("\nAssistant:", answer)
             print(f"\nAssistant: Thinking ({active_model})...", flush=True)
             system_prompt = (active_persona.system_prompt + "\n\n") if active_persona and getattr(active_persona, "system_prompt", None) else SYSTEM_PROMPT
             options = {"temperature": active_persona.temperature} if active_persona and hasattr(active_persona, "temperature") else None
