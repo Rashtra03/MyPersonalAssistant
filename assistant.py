@@ -215,6 +215,10 @@ def show_help():
     print("8. /snippet save [text] - Bookmark snippet or last answer")
     print("9. help       - Show available commands")
     print("10. bye       - Exit the assistant")
+    print("7. help       - Show available commands")
+    print("8. bye        - Exit the assistant")
+    print("6. help       - Show available commands")
+    print("7. bye        - Exit the assistant")
     print("1. time                  - Show current time")
     print("2. date                  - Show today's date")
     print("3. calculate <expr>      - Calculate a mathematical expression")
@@ -271,6 +275,7 @@ def list_prompts(manager: PromptLibraryManager, query: str = ""):
 
 def use_prompt_template(manager: PromptLibraryManager, identifier: str,
                         guard: PIIGuard = None):
+def use_prompt_template(manager: PromptLibraryManager, identifier: str):
     """Interactively fill template variables and submit rendered prompt to Ollama."""
     if not identifier.strip():
         print("\nAssistant: Usage: /use <template_name>")
@@ -321,6 +326,13 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
     guard = pii_guard or PIIGuard()
     shelf = snippet_manager or SnippetShelfManager()
     last_answer = ""
+def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGuard = None):
+    greet()
+    manager = prompt_manager or PromptLibraryManager()
+    guard = pii_guard or PIIGuard()
+def run_assistant(prompt_manager: PromptLibraryManager = None):
+    greet()
+    manager = prompt_manager or PromptLibraryManager()
 def run_assistant(model=None, persona_name="default", initial_files=None):
     active_persona = get_persona(persona_name)
     active_model = resolve_active_model(model or DEFAULT_MODEL)
@@ -395,6 +407,7 @@ def run_assistant(model=None, persona_name="default", initial_files=None):
             else:
                 snip = shelf.pin_from_message(raw_content)
                 print(f"\n[Snippet Shelf] Saved snippet: {snip.title} [{snip.language}]")
+            use_prompt_template(manager, user_input[4:].strip())
         # Personas list
         elif command in ["personas", "/personas"]:
             print("\nAvailable Personas:")
