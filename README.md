@@ -37,6 +37,7 @@ Contributors can earn points on the leaderboard based on merged PRs tagged with:
 - ⚔️ Multi-Model Side-by-Side Arena Comparison Mode: Concurrently dispatch prompts to two local models with dual streaming workers, live inference metrics evaluation (Time-to-First-Token, tokens/sec, latency, token count), error isolation, and one-click winner selection into conversation history (`arena.py`). Keyboard shortcut: `Ctrl+Shift+A`
 - 📋 Reusable Prompt Template Library & Variable Substitution Engine: Local starter and custom prompt templates with `{{variable}}` and `{{variable:default}}` placeholders, search/category filtering, auto-generated variable forms, live preview, JSON import/export, and CLI `/prompts` & `/use` commands (`prompt_library.py`, `prompt_dialog.py`). Keyboard shortcut: `Ctrl+T`
 - 🛡️ Local PII Redaction & Sensitive Data Guard: 100% offline detection & deterministic reversible masking (`[EMAIL_1]`, `[API_KEY_1]`, etc.) for emails, phone numbers, IPv4 addresses, JWTs, API keys, Bearer tokens, private key headers, secret assignments, and high-entropy tokens across `off`, `warn`, and `redact` modes, with desktop shield toggle and CLI `/privacy <off|warn|redact>` (`pii_guard.py`)
+- ⛓️ Multi-Step Prompt Chaining & Local AI Pipeline Builder: Starter and custom multi-step workflows (`workflows.json`) with `{{input}}`, `{{prev_output}}`, and `{{step_N_output}}` variable chaining, optional per-step model/persona overrides, live progress streaming, mid-run cancellation, JSON import/export, and direct chat output insertion (`workflow_runner.py`, `workflow_dialog.py`). Keyboard shortcut: `Ctrl+Shift+W`
 - 📝 Persistent chat history
 - ➕ New Chat & Clear Current Chat options
 - 🌓 Dark and Light Mode support
@@ -72,8 +73,10 @@ JUGNU has two front ends, a desktop window and a terminal version, that share on
 | `prompt_library.py` | Reusable prompt template library storage, `{{variable}}` extraction/substitution, and JSON import/export |
 | `prompt_dialog.py` | Desktop Prompt Library dialog with category/search filtering, dynamic variable form, and live preview |
 | `pii_guard.py` | Local PII & secret detector with deterministic reversible token masking and `off`/`warn`/`redact` guard modes |
+| `workflow_runner.py` | Multi-step prompt chaining engine, local `workflows.json` persistence, JSON import/export, and sequential runner |
+| `workflow_dialog.py` | Desktop Workflow Pipeline Builder dialog with live per-step status and intermediate output inspection |
 | `history_lock.py` | Stops two windows from using the same chat history |
-| `tests/` | Automated tests (`test_core.py`, `test_stt.py`, `test_exporter.py`, `test_personas.py`, `test_vault.py`, `test_arena.py`, `test_prompt_library.py`, `test_pii_guard.py`) |
+| `tests/` | Automated tests (`test_core.py`, `test_stt.py`, `test_exporter.py`, `test_personas.py`, `test_vault.py`, `test_arena.py`, `test_prompt_library.py`, `test_pii_guard.py`, `test_workflow_runner.py`) |
 
 If something must behave the same in the window and in the terminal, it belongs in `core.py`. Wording and layout stay in the file that shows them.
 

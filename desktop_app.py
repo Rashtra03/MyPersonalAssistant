@@ -34,6 +34,8 @@ from arena import ArenaSession, ArenaMetric
 from prompt_library import PromptLibraryManager
 from prompt_dialog import PromptLibraryDialog
 from pii_guard import PIIGuard, DEFAULT_GUARD_MODE
+from workflow_runner import WorkflowManager
+from workflow_dialog import WorkflowPipelineDialog
 
 APP_TITLE = "JUGNU | Just an Unusually Genius Neural Utility"
 HISTORY_FILE = "jugnu_history.json"
@@ -362,6 +364,8 @@ class JugnuApp:
         self.prompt_win = None
         self.privacy_mode = self.load_privacy_setting()
         self.pii_guard = PIIGuard(mode=self.privacy_mode)
+        self.workflow_manager = WorkflowManager()
+        self.workflow_win = None
 
         self.build_ui()
         self.bind_hotkeys()
@@ -377,6 +381,7 @@ class JugnuApp:
         self.update_persona_ui()
         self.update_vault_ui()
         self.prompts_btn.configure(text=self.t("prompts_btn"))
+        self.workflow_btn.configure(text=self.t("workflow_btn"))
         self.arena_btn.configure(text=self.t("arena_btn"))
         self.root.after(250, self.warm_up)
         self.poll_speech()
@@ -659,6 +664,9 @@ class JugnuApp:
         self.prompts_btn = Button(self.sidebar, command=self.open_prompt_library,
                                   relief="flat", pady=10)
         self.prompts_btn.pack(fill="x", padx=12, pady=(0, 8))
+        self.workflow_btn = Button(self.sidebar, command=self.open_workflow_dialog,
+                                   relief="flat", pady=10)
+        self.workflow_btn.pack(fill="x", padx=12, pady=(0, 8))
         self.vault_btn = Button(self.sidebar, command=self.open_vault_dialog,
                                 relief="flat", pady=10)
         self.vault_btn.pack(fill="x", padx=12, pady=(0, 8))
@@ -890,7 +898,7 @@ class JugnuApp:
                                     selectbackground=c["accent"], selectforeground="white")
         for btn in [self.new_btn, self.theme_btn, self.voice_btn, self.language_btn,
                     self.voice_settings_btn, self.persona_studio_btn, self.prompts_btn,
-                    self.vault_btn, self.arena_btn]:
+                    self.workflow_btn, self.vault_btn, self.arena_btn]:
             btn.configure(bg=c["accent"], fg="white", activebackground=c["accent2"],
                           activeforeground="white", cursor="hand2")
         self.voice_btn.configure(text=self.voice_button_text())
@@ -1170,6 +1178,8 @@ class JugnuApp:
         self.root.bind("<Control-Shift-A>", lambda _e: self.open_arena_dialog())
         self.root.bind("<Control-t>", lambda _e: self.open_prompt_library())
         self.root.bind("<Control-T>", lambda _e: self.open_prompt_library())
+        self.root.bind("<Control-Shift-w>", lambda _e: self.open_workflow_dialog())
+        self.root.bind("<Control-Shift-W>", lambda _e: self.open_workflow_dialog())
 
     def mic_button_text(self):
         if self.stt.is_listening:
@@ -1325,6 +1335,7 @@ class JugnuApp:
         self.update_persona_ui()
         self.update_vault_ui()
         self.prompts_btn.configure(text=self.t("prompts_btn"))
+        self.workflow_btn.configure(text=self.t("workflow_btn"))
         self.arena_btn.configure(text=self.t("arena_btn"))
         self.language_btn.configure(text=self.t("language_btn", name=self.t("language_name")))
         self.theme_btn.configure(text=self.theme_button_text())
@@ -2753,6 +2764,35 @@ class JugnuApp:
             button_cls=Button,
         )
         return self.prompt_win
+
+    def open_workflow_dialog(self):
+        """Open the Multi-Step Prompt Chaining & AI Pipeline Builder dialog."""
+        if getattr(self, "workflow_win", None) and self.workflow_win.winfo_exists():
+            self.workflow_win.lift()
+            self.workflow_win.focus_force()
+            return self.workflow_win
+
+        def insert_output(text: str):
+            existing = self.input_box.get("1.0", "end-1c")
+            prefix = "\n" if existing.strip() else ""
+            self.input_box.insert(tk.INSERT, prefix + text)
+            self.input_box.see(tk.INSERT)
+            self.input_box.focus_set()
+
+        persona = self.persona_manager.get_persona(self.current_persona_id)
+        sys_prompt = build_system_prompt(self.language, local_datetime_text(),
+                                         persona_prompt=persona.system_prompt)
+        self.workflow_win = WorkflowPipelineDialog(
+            self.root,
+            manager=self.workflow_manager,
+            persona_manager=self.persona_manager,
+            base_system_prompt=sys_prompt,
+            colors=self.colors,
+            t_fn=self.t,
+            on_insert=insert_output,
+            button_cls=Button,
+        )
+        return self.workflow_win
 
     def clear_chat(self):
         chat = self.current_chat()
