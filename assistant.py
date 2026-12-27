@@ -30,6 +30,8 @@ from chat_tree import ChatTree
 from vision_ingest import load_image_file, resolve_vision_model
 from tool_sandbox import ToolAgentLoop
 from memory_store import MemoryStore
+from knowledge_graph import KnowledgeGraph, VALID_RELATIONS
+from clipboard_history import ClipboardHistoryManager
 
 # calculate() and is_time_question() now live in core.py; they stay importable from here.
 __all__ = ["calculate", "is_time_question", "ask_ai", "run_assistant", "list_prompts", "use_prompt_template"]
@@ -51,6 +53,16 @@ from extensions import get_extension_manager
 from personas import get_persona, list_personas
 from rag_engine import get_knowledge_base
 from bookmarks import BookmarkStore
+from eval_suite import (
+    DEFAULT_EVAL_CASES,
+    DEFAULT_SUITE_PATH,
+    EvalReport,
+    compare_reports,
+    create_sample_suite,
+    format_comparison,
+    load_eval_cases,
+    run_eval_suite,
+)
 from scheduler import CronEvaluator, ScheduledTask, TaskStore
 from search_engine import SearchEngine
 
@@ -276,6 +288,12 @@ def show_help():
     print("19. /remember <fact>    - Save a fact to long-term user memory")
     print("20. /memories [query]   - List or toggle (/memories on|off) long-term memories")
     print("21. /forget <id>        - Remove a memory entry")
+    print("22. /graph [...]        - Manage local concept graph (/graph add|link|neighbors|path|search)")
+    print("23. /clip [...]         - Manage local clipboard history (/clip add|search|pin|clear|<id>)")
+    print("24. help                - Show available commands")
+    print("25. bye                 - Exit the assistant")
+    print("23. help                - Show available commands")
+    print("24. bye                 - Exit the assistant")
     print("22. help                - Show available commands")
     print("23. bye                 - Exit the assistant")
     print("19. help                - Show available commands")
@@ -309,6 +327,7 @@ def show_help():
     print("23. /tags                - List all conversation tags")
     print("24. /tag <add|remove|list> - Manage tags on the active chat")
     print("25. /bookmarks [pin|unpin|tags] - Manage pinned & topic-tagged answers")
+    print("25. /eval [run|init|compare] - Run LLM response quality & regression evals")
     print("\nYou can also ask any general question.")
 
 
@@ -403,6 +422,16 @@ def handle_bookmarks_command(args_str: str = "", *, store=None):
     import shlex
 
     bm_store = store or BookmarkStore()
+def handle_eval_command(
+    args_str: str = "",
+    *,
+    active_model=None,
+    active_persona=None,
+    backend=None,
+):
+    """Execute a CLI ``/eval`` subcommand and return the formatted text output."""
+    import shlex
+
     raw = (args_str or "").strip()
     try:
         tokens = [
@@ -413,6 +442,9 @@ def handle_bookmarks_command(args_str: str = "", *, store=None):
         return f"Bookmark argument error: {exc}"
 
     subcmd = tokens[0].lower() if tokens else "list"
+        return f"Eval argument error: {exc}"
+
+    subcmd = tokens[0].lower() if tokens else "run"
     rest = tokens[1:] if tokens else []
 
     if subcmd in ("help", "-h", "--help"):
@@ -483,6 +515,93 @@ def handle_bookmarks_command(args_str: str = "", *, store=None):
         tag_str = (" " + " ".join(f"#{t}" for t in bm.tags)) if bm.tags else ""
         lines.append(f"  - [{bm.id}] ({bm.chat_id} #{bm.message_index}){tag_str}: {bm.excerpt}")
     return "\n".join(lines)
+            "  /eval [run] [suite.jsonl] [--model <name>] [--baseline <report.json>] [--save <report.json>]\n"
+            "  /eval init [path.jsonl]\n"
+            "  /eval compare <baseline.json> <current.json>"
+        )
+
+    if subcmd == "init":
+        target_path = rest[0] if rest else DEFAULT_SUITE_PATH
+        try:
+            saved = create_sample_suite(target_path)
+            return f"Created starter eval suite with {len(DEFAULT_EVAL_CASES)} cases at '{saved}'."
+        except Exception as exc:
+            return f"Could not create eval suite: {exc}"
+
+    if subcmd == "compare":
+        if len(rest) < 2:
+            return "Usage: /eval compare <baseline.json> <current.json>"
+        try:
+            baseline_report = EvalReport.load_json(rest[0])
+            current_report = EvalReport.load_json(rest[1])
+            return format_comparison(compare_reports(current_report, baseline_report))
+        except Exception as exc:
+            return f"Eval compare error: {exc}"
+
+    # Treat `/eval suite.jsonl ...` as `/eval run suite.jsonl ...`
+    if subcmd != "run":
+        rest = tokens
+
+    suite_path = None
+    model_name = active_model
+    baseline_path = None
+    save_path = None
+
+    idx = 0
+    while idx < len(rest):
+        tok = rest[idx]
+        if tok in ("--model", "--baseline", "--save"):
+            if idx + 1 >= len(rest):
+                return f"Option '{tok}' requires a value. Run '/eval help' for usage."
+            val = rest[idx + 1]
+            if tok == "--model":
+                model_name = val
+            elif tok == "--baseline":
+                baseline_path = val
+            else:
+                save_path = val
+            idx += 2
+        elif tok.startswith("--"):
+            return f"Unknown option '{tok}'. Run '/eval help' for usage."
+        elif suite_path is None:
+            suite_path = tok
+            idx += 1
+        else:
+            return f"Unexpected argument '{tok}'. Run '/eval help' for usage."
+
+    try:
+        if suite_path:
+            cases = load_eval_cases(suite_path)
+            suite_name = Path(suite_path).stem
+        else:
+            cases = list(DEFAULT_EVAL_CASES)
+            suite_name = "default"
+        if not cases:
+            return "No evaluation cases found in suite."
+
+        sys_prompt = (
+            active_persona.system_prompt
+            if active_persona is not None and getattr(active_persona, "system_prompt", None)
+            else SYSTEM_PROMPT
+        )
+        persona_id = getattr(active_persona, "id", None) if active_persona is not None else None
+
+        report = run_eval_suite(
+            cases,
+            model=model_name,
+            system_prompt=sys_prompt,
+            persona=persona_id,
+            suite_name=suite_name,
+            backend=backend,
+            baseline=baseline_path,
+            save_report_path=save_path,
+        )
+        output = report.format_summary()
+        if save_path:
+            output += f"\n\nSaved report to '{save_path}'."
+        return output
+    except Exception as exc:
+        return f"Eval error: {exc}"
 
 
 # ---------------- MAIN ASSISTANT ----------------
@@ -494,7 +613,10 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
                   rag_engine: RAGEngine = None,
                   chat_tree: ChatTree = None,
                   workspace_root: str = None,
-                  memory_store: MemoryStore = None):
+                  memory_store: MemoryStore = None,
+                  knowledge_graph: KnowledgeGraph = None,
+                  clipboard_manager: ClipboardHistoryManager = None):
+                  knowledge_graph: KnowledgeGraph = None):
     greet()
     manager = prompt_manager or PromptLibraryManager()
     guard = pii_guard or PIIGuard()
@@ -504,6 +626,8 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
     kb = rag_engine or RAGEngine()
     tree = chat_tree or ChatTree()
     mem_store = memory_store or MemoryStore()
+    kg = knowledge_graph or KnowledgeGraph()
+    clip_mgr = clipboard_manager or ClipboardHistoryManager()
     kb_enabled = True
     tools_enabled = False
     last_answer = ""
@@ -666,6 +790,115 @@ def run_assistant(model=None, persona_name="default", initial_files=None):
                 print(f"\n[Memory] Forgot '{target}'.")
             else:
                 print(f"\n[Memory] Memory '{target}' not found.")
+
+        # Concept Knowledge Graph
+        elif command == "/graph" or command.startswith("/graph "):
+            arg = user_input[6:].strip()
+            if not arg:
+                st = kg.stats()
+                print(f"\n[Graph] nodes={st['nodes']}, edges={st['edges']}")
+                for node in kg.search_nodes():
+                    note = f" — {node.notes}" if node.notes else ""
+                    print(f"  - {node.label} [{node.kind}]{note}")
+            elif arg.lower().startswith("add "):
+                body = arg[4:].strip()
+                label, _, notes = body.partition("|")
+                try:
+                    n = kg.add_node(label.strip(), notes=notes.strip())
+                    print(f"\n[Graph] Added node '{n.label}' ({n.id})")
+                except ValueError as exc:
+                    print(f"\n[Graph] Error: {exc}")
+            elif arg.lower().startswith("link "):
+                parts = arg[5:].strip().split()
+                if len(parts) == 3:
+                    try:
+                        edge = kg.add_edge(parts[0], parts[2], relation=parts[1])
+                        print(f"\n[Graph] Linked {edge.source} -[{edge.relation}]-> {edge.target}")
+                    except Exception as exc:
+                        print(f"\n[Graph] Error: {exc}")
+                else:
+                    print(f"\n[Graph] Usage: /graph link <source> <{'|'.join(VALID_RELATIONS)}> <target>")
+            elif arg.lower().startswith("extract "):
+                edges = kg.extract_from_text(arg[8:].strip())
+                print(f"\n[Graph] Extracted {len(edges)} relationship(s).")
+            elif arg.lower().startswith("neighbors "):
+                node_q = arg[10:].strip()
+                nbrs = kg.get_neighbors(node_q)
+                if not nbrs:
+                    print(f"\n[Graph] No neighbors found for '{node_q}'.")
+                else:
+                    print(f"\nNeighbors of '{node_q}':")
+                    for item in nbrs:
+                        arrow = "->" if item["direction"] == "out" else "<-"
+                        print(f"  {arrow} [{item['relation']}] {item['node'].label}")
+            elif arg.lower().startswith("path "):
+                raw_p = arg[5:].strip()
+                if "->" in raw_p:
+                    src, dst = [x.strip() for x in raw_p.split("->", 1)]
+                else:
+                    parts = raw_p.split()
+                    src, dst = (parts[0], parts[1]) if len(parts) == 2 else ("", "")
+                hops = kg.find_path(src, dst) if (src and dst) else []
+                if not hops:
+                    print("\n[Graph] No path found.")
+                else:
+                    print("\n[Graph] Path: " + " ; ".join(f"{h['source']} -[{h['relation']}]-> {h['target']}" for h in hops))
+            elif arg.lower().startswith("search "):
+                matches = kg.search_nodes(arg[7:].strip())
+                if not matches:
+                    print("\n[Graph] No matching nodes.")
+                else:
+                    for n in matches:
+                        print(f"  - {n.label} [{n.kind}] ({n.id})")
+            elif arg.lower().startswith("del "):
+                target = arg[4:].strip()
+                if kg.delete_node(target):
+                    print(f"\n[Graph] Deleted node '{target}'.")
+                else:
+                    print(f"\n[Graph] Node '{target}' not found.")
+            else:
+                print("\n[Graph] Usage: /graph [add <label>|link <src> <rel> <dst>|extract <text>|neighbors <node>|path <src> -> <dst>|search <q>|del <node>]")
+
+        # Smart Clipboard History
+        elif command == "/clip" or command.startswith("/clip "):
+            arg = user_input[5:].strip()
+            if not arg:
+                items = clip_mgr.list_items()
+                if not items:
+                    print("\n[Clipboard] History is empty.")
+                else:
+                    print("\nClipboard History:")
+                    for it in items:
+                        pin = "[PIN] " if it.pinned else ""
+                        prev = it.text.replace("\n", " ")[:70]
+                        print(f"  - [{it.id}] {pin}{prev}")
+            elif arg.lower().startswith("add "):
+                added = clip_mgr.add(arg[4:].strip(), source="cli")
+                if added:
+                    print(f"\n[Clipboard] Saved [{added.id}]")
+            elif arg.lower().startswith("search "):
+                matches = clip_mgr.list_items(query=arg[7:].strip())
+                if not matches:
+                    print("\n[Clipboard] No matching items.")
+                else:
+                    for it in matches:
+                        pin = "[PIN] " if it.pinned else ""
+                        print(f"  - [{it.id}] {pin}{it.text.replace(chr(10), ' ')[:70]}")
+            elif arg.lower().startswith("pin "):
+                try:
+                    toggled = clip_mgr.toggle_pin(arg[4:].strip())
+                    print(f"\n[Clipboard] {'Pinned' if toggled.pinned else 'Unpinned'} [{toggled.id}]")
+                except KeyError as exc:
+                    print(f"\n[Clipboard] Error: {exc}")
+            elif arg.lower() == "clear":
+                removed = clip_mgr.clear(keep_pinned=True)
+                print(f"\n[Clipboard] Cleared {removed} unpinned item(s).")
+            else:
+                found = clip_mgr.get_item(arg)
+                if found:
+                    print(f"\n[Clipboard] {found.text}")
+                else:
+                    print("\n[Clipboard] Usage: /clip [add <text>|search <q>|pin <id>|clear|<id>]")
 
         # Tool Sandbox Toggle
         elif command == "/tools" or command.startswith("/tools "):
@@ -1121,6 +1354,17 @@ def run_assistant(model=None, persona_name="default", initial_files=None):
         elif command == "/bookmarks" or command.startswith("/bookmarks "):
             bm_args = user_input[10:].strip()
             print("\n" + handle_bookmarks_command(bm_args))
+        # LLM quality & regression eval suite
+        elif command == "/eval" or command.startswith("/eval "):
+            eval_args = user_input[5:].strip()
+            print(
+                "\n"
+                + handle_eval_command(
+                    eval_args,
+                    active_model=active_model,
+                    active_persona=active_persona,
+                )
+            )
 
         # Memory commands
         elif command.startswith("/memory") or command.startswith("/remember") or command.startswith("/forget"):
