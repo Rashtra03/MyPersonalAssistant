@@ -50,6 +50,16 @@ from models import (
 from extensions import get_extension_manager
 from personas import get_persona, list_personas
 from rag_engine import get_knowledge_base
+from eval_suite import (
+    DEFAULT_EVAL_CASES,
+    DEFAULT_SUITE_PATH,
+    EvalReport,
+    compare_reports,
+    create_sample_suite,
+    format_comparison,
+    load_eval_cases,
+    run_eval_suite,
+)
 from scheduler import CronEvaluator, ScheduledTask, TaskStore
 from search_engine import SearchEngine
 
@@ -307,6 +317,7 @@ def show_help():
     print("22. /chats               - List saved conversations")
     print("23. /tags                - List all conversation tags")
     print("24. /tag <add|remove|list> - Manage tags on the active chat")
+    print("25. /eval [run|init|compare] - Run LLM response quality & regression evals")
     print("\nYou can also ask any general question.")
 
 
@@ -394,6 +405,120 @@ def use_prompt_template(manager: PromptLibraryManager, identifier: str):
     print("\nAssistant: Thinking...")
     answer = ask_ai(rendered)
     print("\nAssistant:", answer)
+
+
+def handle_eval_command(
+    args_str: str = "",
+    *,
+    active_model=None,
+    active_persona=None,
+    backend=None,
+):
+    """Execute a CLI ``/eval`` subcommand and return the formatted text output."""
+    import shlex
+
+    raw = (args_str or "").strip()
+    try:
+        tokens = [
+            tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ("'", '"') else tok
+            for tok in shlex.split(raw, posix=(os.name != "nt"))
+        ] if raw else []
+    except ValueError as exc:
+        return f"Eval argument error: {exc}"
+
+    subcmd = tokens[0].lower() if tokens else "run"
+    rest = tokens[1:] if tokens else []
+
+    if subcmd in ("help", "-h", "--help"):
+        return (
+            "Usage:\n"
+            "  /eval [run] [suite.jsonl] [--model <name>] [--baseline <report.json>] [--save <report.json>]\n"
+            "  /eval init [path.jsonl]\n"
+            "  /eval compare <baseline.json> <current.json>"
+        )
+
+    if subcmd == "init":
+        target_path = rest[0] if rest else DEFAULT_SUITE_PATH
+        try:
+            saved = create_sample_suite(target_path)
+            return f"Created starter eval suite with {len(DEFAULT_EVAL_CASES)} cases at '{saved}'."
+        except Exception as exc:
+            return f"Could not create eval suite: {exc}"
+
+    if subcmd == "compare":
+        if len(rest) < 2:
+            return "Usage: /eval compare <baseline.json> <current.json>"
+        try:
+            baseline_report = EvalReport.load_json(rest[0])
+            current_report = EvalReport.load_json(rest[1])
+            return format_comparison(compare_reports(current_report, baseline_report))
+        except Exception as exc:
+            return f"Eval compare error: {exc}"
+
+    # Treat `/eval suite.jsonl ...` as `/eval run suite.jsonl ...`
+    if subcmd != "run":
+        rest = tokens
+
+    suite_path = None
+    model_name = active_model
+    baseline_path = None
+    save_path = None
+
+    idx = 0
+    while idx < len(rest):
+        tok = rest[idx]
+        if tok in ("--model", "--baseline", "--save"):
+            if idx + 1 >= len(rest):
+                return f"Option '{tok}' requires a value. Run '/eval help' for usage."
+            val = rest[idx + 1]
+            if tok == "--model":
+                model_name = val
+            elif tok == "--baseline":
+                baseline_path = val
+            else:
+                save_path = val
+            idx += 2
+        elif tok.startswith("--"):
+            return f"Unknown option '{tok}'. Run '/eval help' for usage."
+        elif suite_path is None:
+            suite_path = tok
+            idx += 1
+        else:
+            return f"Unexpected argument '{tok}'. Run '/eval help' for usage."
+
+    try:
+        if suite_path:
+            cases = load_eval_cases(suite_path)
+            suite_name = Path(suite_path).stem
+        else:
+            cases = list(DEFAULT_EVAL_CASES)
+            suite_name = "default"
+        if not cases:
+            return "No evaluation cases found in suite."
+
+        sys_prompt = (
+            active_persona.system_prompt
+            if active_persona is not None and getattr(active_persona, "system_prompt", None)
+            else SYSTEM_PROMPT
+        )
+        persona_id = getattr(active_persona, "id", None) if active_persona is not None else None
+
+        report = run_eval_suite(
+            cases,
+            model=model_name,
+            system_prompt=sys_prompt,
+            persona=persona_id,
+            suite_name=suite_name,
+            backend=backend,
+            baseline=baseline_path,
+            save_report_path=save_path,
+        )
+        output = report.format_summary()
+        if save_path:
+            output += f"\n\nSaved report to '{save_path}'."
+        return output
+    except Exception as exc:
+        return f"Eval error: {exc}"
 
 
 # ---------------- MAIN ASSISTANT ----------------
@@ -1027,6 +1152,18 @@ def run_assistant(model=None, persona_name="default", initial_files=None):
         # Performance analytics
         elif command in ["/stats", "/analytics", "/metrics"]:
             print(f"\nAssistant: {session_analytics.summary()}")
+
+        # LLM quality & regression eval suite
+        elif command == "/eval" or command.startswith("/eval "):
+            eval_args = user_input[5:].strip()
+            print(
+                "\n"
+                + handle_eval_command(
+                    eval_args,
+                    active_model=active_model,
+                    active_persona=active_persona,
+                )
+            )
 
         # Memory commands
         elif command.startswith("/memory") or command.startswith("/remember") or command.startswith("/forget"):
