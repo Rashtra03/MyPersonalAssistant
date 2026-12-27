@@ -450,6 +450,10 @@ STRINGS = {
         "auto_task_run": "Run Now",
         "auto_task_pause": "Pause Scheduler",
         "auto_task_resume": "Resume Scheduler",
+        "auto_timeline_title": "Upcoming Runs & Reminder Timeline",
+        "auto_job_pause": "Pause Job",
+        "auto_job_resume": "Resume Job",
+        "auto_job_snooze": "Snooze 15m",
         "auto_notify_success": "Task “{name}” completed successfully.",
         "auto_notify_error": "Task “{name}” failed: {error}",
         # Analytics and HUD
@@ -1002,6 +1006,10 @@ STRINGS = {
         "auto_task_run": "Abhi Chalao",
         "auto_task_pause": "Scheduler Roko",
         "auto_task_resume": "Scheduler Shuru Karo",
+        "auto_timeline_title": "Aane Wale Runs aur Reminder Timeline",
+        "auto_job_pause": "Job Roko",
+        "auto_job_resume": "Job Chalu Karo",
+        "auto_job_snooze": "15m Snooze",
         "auto_notify_success": "Task “{name}” safaltapoorvak pura ho gaya.",
         "auto_notify_error": "Task “{name}” fail ho gaya: {error}",
         # Analytics and HUD
