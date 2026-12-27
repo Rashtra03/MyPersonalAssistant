@@ -94,6 +94,8 @@ JUGNU has a PySide6/Qt desktop interface and an optional terminal interface that
 | `web_reader.py` | Local HTML & URL documentation reader, boilerplate stripper, Markdown converter, and `[Doc #N]` citation chunker |
 | `workspace_profiles.py` | Named workspace profile manager persisted in `workspaces.json` (`default_model`, `persona_id`, `temperature`, `num_ctx`, `pinned_notes`) |
 | `diff_viewer.py` | Side-by-side and unified diff computation (`difflib`), selective hunk accept/reject, and patched output builder |
+| `scheduler.py` | Cron evaluator, persistent `TaskStore`, background daemon, and per-job pause/resume/snooze & upcoming timeline APIs |
+| `automation_dialog.py` | PySide6 Automation Studio with schedule builder and upcoming runs/reminder timeline view |
 | `history_lock.py` | Stops two windows from using the same chat history |
 | `tests/` | Automated tests (`test_core.py`, `test_stt.py`, `test_exporter.py`, `test_personas.py`, `test_vault.py`, `test_arena.py`, `test_prompt_library.py`, `test_pii_guard.py`, `test_workflow_runner.py`, `test_snippet_shelf.py`, `test_diagnostics.py`, `test_web_reader.py`, `test_workspace_profiles.py`, `test_diff_viewer.py`) |
 | `history_lock.py` | Stops two windows from using the same chat history |
@@ -102,6 +104,8 @@ JUGNU has a PySide6/Qt desktop interface and an optional terminal interface that
 | `tests/` | Automated tests (`test_core.py`, `test_stt.py`, `test_exporter.py`, `test_personas.py`, `test_vault.py`, `test_arena.py`, `test_prompt_library.py`, `test_pii_guard.py`, `test_workflow_runner.py`, `test_snippet_shelf.py`, `test_diagnostics.py`, `test_web_reader.py`) |
 | `workspace_profiles.py` | Named workspace profile manager persisted in `workspaces.json` (`default_model`, `persona_id`, `temperature`, `num_ctx`, `pinned_notes`) |
 | `diff_viewer.py` | Side-by-side and unified diff computation (`difflib`), selective hunk accept/reject, and patched output builder |
+| `scheduler.py` | Cron evaluator, persistent `TaskStore`, background daemon, and per-job pause/resume/snooze & upcoming timeline APIs |
+| `automation_dialog.py` | PySide6 Automation Studio with schedule builder and upcoming runs/reminder timeline view |
 | `macros.py` | Reusable quick-action macro builder persisted in `macros.json` with `{{clipboard}}`/`{{selection}}` substitution and JSON import/export |
 | `rag_engine.py` | Offline multi-document RAG Knowledge Base persisted in `rag_index.json` with content-hash incremental indexing, hybrid semantic + BM25 retrieval, and `[KB #N]` citations |
 | `chat_tree.py` | Non-linear conversation tree engine with lossless flat-chat migration, message forking, edit-and-fork, and sibling branch navigation |
