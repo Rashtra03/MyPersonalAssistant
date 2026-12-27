@@ -52,6 +52,7 @@ from models import (
 from extensions import get_extension_manager
 from personas import get_persona, list_personas
 from rag_engine import get_knowledge_base
+from bookmarks import BookmarkStore
 from eval_suite import (
     DEFAULT_EVAL_CASES,
     DEFAULT_SUITE_PATH,
@@ -325,6 +326,7 @@ def show_help():
     print("22. /chats               - List saved conversations")
     print("23. /tags                - List all conversation tags")
     print("24. /tag <add|remove|list> - Manage tags on the active chat")
+    print("25. /bookmarks [pin|unpin|tags] - Manage pinned & topic-tagged answers")
     print("25. /eval [run|init|compare] - Run LLM response quality & regression evals")
     print("\nYou can also ask any general question.")
 
@@ -415,6 +417,11 @@ def use_prompt_template(manager: PromptLibraryManager, identifier: str):
     print("\nAssistant:", answer)
 
 
+def handle_bookmarks_command(args_str: str = "", *, store=None):
+    """Execute a CLI ``/bookmarks`` subcommand and return formatted output."""
+    import shlex
+
+    bm_store = store or BookmarkStore()
 def handle_eval_command(
     args_str: str = "",
     *,
@@ -432,6 +439,9 @@ def handle_eval_command(
             for tok in shlex.split(raw, posix=(os.name != "nt"))
         ] if raw else []
     except ValueError as exc:
+        return f"Bookmark argument error: {exc}"
+
+    subcmd = tokens[0].lower() if tokens else "list"
         return f"Eval argument error: {exc}"
 
     subcmd = tokens[0].lower() if tokens else "run"
@@ -440,6 +450,71 @@ def handle_eval_command(
     if subcmd in ("help", "-h", "--help"):
         return (
             "Usage:\n"
+            "  /bookmarks [list] [--tag <tag>] [query]\n"
+            "  /bookmarks pin <chat_id> <message_index> <excerpt> [--tags t1,t2]\n"
+            "  /bookmarks unpin <bookmark_id>\n"
+            "  /bookmarks tags"
+        )
+
+    if subcmd == "tags":
+        tags = bm_store.all_tags()
+        return ("Bookmark Tags: " + ", ".join(f"#{t}" for t in tags)) if tags else "No bookmark tags yet."
+
+    if subcmd == "pin":
+        tags_val = None
+        positional = []
+        idx = 0
+        while idx < len(rest):
+            if rest[idx] == "--tags" and idx + 1 < len(rest):
+                tags_val = rest[idx + 1]
+                idx += 2
+            else:
+                positional.append(rest[idx])
+                idx += 1
+        if len(positional) < 3:
+            return "Usage: /bookmarks pin <chat_id> <message_index> <excerpt> [--tags t1,t2]"
+        chat_id = positional[0]
+        try:
+            msg_idx = int(positional[1])
+        except ValueError:
+            return "Bookmark message_index must be a non-negative integer."
+        excerpt = " ".join(positional[2:])
+        try:
+            bm = bm_store.pin(chat_id=chat_id, message_index=msg_idx, excerpt=excerpt, tags=tags_val)
+            tag_str = (" " + " ".join(f"#{t}" for t in bm.tags)) if bm.tags else ""
+            return f"Pinned [{bm.id}] ({bm.chat_id} #{bm.message_index}){tag_str}: {bm.excerpt}"
+        except ValueError as exc:
+            return f"Bookmark error: {exc}"
+
+    if subcmd == "unpin":
+        if not rest:
+            return "Usage: /bookmarks unpin <bookmark_id>"
+        if bm_store.unpin(rest[0]):
+            return f"Unpinned bookmark '{rest[0]}'."
+        return f"Bookmark '{rest[0]}' not found."
+
+    if subcmd != "list":
+        rest = tokens
+
+    tag_filter = None
+    query_parts = []
+    idx = 0
+    while idx < len(rest):
+        if rest[idx] == "--tag" and idx + 1 < len(rest):
+            tag_filter = rest[idx + 1]
+            idx += 2
+        else:
+            query_parts.append(rest[idx])
+            idx += 1
+    query = " ".join(query_parts).strip() or None
+    items = bm_store.list_bookmarks(tag=tag_filter, query=query)
+    if not items:
+        return "No bookmarks found."
+    lines = [f"Pinned Bookmarks ({len(items)}):"]
+    for bm in items:
+        tag_str = (" " + " ".join(f"#{t}" for t in bm.tags)) if bm.tags else ""
+        lines.append(f"  - [{bm.id}] ({bm.chat_id} #{bm.message_index}){tag_str}: {bm.excerpt}")
+    return "\n".join(lines)
             "  /eval [run] [suite.jsonl] [--model <name>] [--baseline <report.json>] [--save <report.json>]\n"
             "  /eval init [path.jsonl]\n"
             "  /eval compare <baseline.json> <current.json>"
@@ -1275,6 +1350,10 @@ def run_assistant(model=None, persona_name="default", initial_files=None):
         elif command in ["/stats", "/analytics", "/metrics"]:
             print(f"\nAssistant: {session_analytics.summary()}")
 
+        # Pinned / bookmarked messages
+        elif command == "/bookmarks" or command.startswith("/bookmarks "):
+            bm_args = user_input[10:].strip()
+            print("\n" + handle_bookmarks_command(bm_args))
         # LLM quality & regression eval suite
         elif command == "/eval" or command.startswith("/eval "):
             eval_args = user_input[5:].strip()

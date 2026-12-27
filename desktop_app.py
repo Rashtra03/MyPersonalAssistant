@@ -144,6 +144,7 @@ import jugnu_core as core
 from history_import import preview_import, commit_import
 from analytics import InferenceMetrics
 from automation_dialog import AutomationDialog
+from bookmarks import BOOKMARKS_FILE, BookmarkStore
 from time_capsule import TimeCapsuleStore
 from conversation_tree import ConversationTree
 from command_palette import Command, CommandPaletteDialog, CommandRegistry, ShortcutsHelpDialog
@@ -1222,12 +1223,14 @@ class BubbleText(QTextBrowser):
 class Bubble(QFrame):
     """One chat message: name, time, Copy (and Read aloud for replies) above the text."""
 
-    def __init__(self, app, role, text, timestamp=None, metrics=None, node_id=None, siblings_info=(0, 1, [])):
+    def __init__(self, app, role, text, timestamp=None, metrics=None, node_id=None, siblings_info=(0, 1, []), message_index=None):
         super().__init__()
         self.app, self.text = app, text
+        self.role = role
         self.metrics = metrics
         self.node_id = node_id
         self.siblings_info = siblings_info
+        self.message_index = message_index
         is_user = role == "user"
         self.setObjectName("bubble")
         self.setProperty("role", "user" if is_user else "assistant")
@@ -1296,6 +1299,10 @@ class Bubble(QFrame):
                 self.hud_btn.setObjectName("hudBadge")
                 self.hud_btn.setToolTip(metrics_obj.tooltip)
                 header.addWidget(self.hud_btn)
+        self.bookmark_btn = self.small_button("☆", self.toggle_bookmark)
+        self.bookmark_btn.setToolTip("Pin / Bookmark message")
+        header.addWidget(self.bookmark_btn)
+        self.update_bookmark_button()
         self.copy_btn = self.small_button(COPY_TEXT, self.copy_message)
         header.addWidget(self.copy_btn)
         self.read_btn = None
@@ -1341,6 +1348,25 @@ class Bubble(QFrame):
         self.copy_btn.setProperty("state", "copied")
         repolish(self.copy_btn)
         QTimer.singleShot(1500, self, self.reset_copy_button)
+
+    def update_bookmark_button(self):
+        store = getattr(self.app, "bookmark_store", None)
+        chat_id = getattr(self.app, "current_id", None)
+        pinned = (
+            store is not None
+            and chat_id is not None
+            and self.message_index is not None
+            and store.is_pinned(chat_id, self.message_index)
+        )
+        self.bookmark_btn.setText("★" if pinned else "☆")
+        self.bookmark_btn.setToolTip("Unpin bookmark" if pinned else "Pin / Bookmark message")
+        self.bookmark_btn.setProperty("state", "copied" if pinned else "")
+        repolish(self.bookmark_btn)
+
+    def toggle_bookmark(self):
+        if hasattr(self.app, "toggle_message_bookmark"):
+            self.app.toggle_message_bookmark(self.message_index, self.text, self.role)
+        self.update_bookmark_button()
 
     def reset_copy_button(self):
         self.copy_btn.setText(COPY_TEXT)
@@ -1769,6 +1795,9 @@ class JugnuWindow(QMainWindow):
 
         task_file = os.path.join(os.path.dirname(self.settings_file), core.TASKS_FILE) if os.path.dirname(self.settings_file) else core.TASKS_FILE
         self.task_store = TaskStore(task_file)
+        bookmarks_file = os.path.join(os.path.dirname(self.settings_file), BOOKMARKS_FILE) if os.path.dirname(self.settings_file) else BOOKMARKS_FILE
+        self.bookmark_store = BookmarkStore(bookmarks_file)
+        self.bookmarks_dialog = None
         self.scheduler = BackgroundScheduler(self.task_store, check_interval=5.0, executor_fn=self._execute_scheduled_task)
         self.scheduler.on_task_finished = self.on_scheduled_task_finished
         self.scheduler.start()
@@ -1957,6 +1986,9 @@ class JugnuWindow(QMainWindow):
 
         task_file = os.path.join(os.path.dirname(self.settings_file), core.TASKS_FILE) if os.path.dirname(self.settings_file) else core.TASKS_FILE
         self.task_store = TaskStore(task_file)
+        bookmarks_file = os.path.join(os.path.dirname(self.settings_file), BOOKMARKS_FILE) if os.path.dirname(self.settings_file) else BOOKMARKS_FILE
+        self.bookmark_store = BookmarkStore(bookmarks_file)
+        self.bookmarks_dialog = None
         self.scheduler = BackgroundScheduler(self.task_store, check_interval=5.0, executor_fn=self._execute_scheduled_task)
         self.scheduler.on_task_finished = self.on_scheduled_task_finished
         self.scheduler.start()
@@ -2053,6 +2085,12 @@ class JugnuWindow(QMainWindow):
         self.auto_btn.setCursor(Qt.PointingHandCursor)
         self.auto_btn.clicked.connect(self.open_automation_dialog)
         head.addWidget(self.auto_btn)
+
+        self.bookmarks_btn = QPushButton("★  Pins", objectName="bookmarksBtn")
+        self.bookmarks_btn.setCursor(Qt.PointingHandCursor)
+        self.bookmarks_btn.setToolTip("Open pinned & topic-tagged answers drawer")
+        self.bookmarks_btn.clicked.connect(self.open_bookmarks_drawer)
+        head.addWidget(self.bookmarks_btn)
         self.import_btn = QPushButton("Import chats", objectName="importBtn")
         self.import_btn.setCursor(Qt.PointingHandCursor)
         self.import_btn.clicked.connect(self.open_history_import)
@@ -2859,6 +2897,123 @@ class JugnuWindow(QMainWindow):
         self.automation_dialog.show()
         self.automation_dialog.raise_()
         self.automation_dialog.activateWindow()
+
+    def toggle_message_bookmark(self, message_index, text, role="assistant", tags=None):
+        chat = self.current_chat()
+        if not chat or message_index is None:
+            return False, None
+        pinned, bm = self.bookmark_store.toggle_pin(
+            chat_id=chat["id"],
+            message_index=message_index,
+            excerpt=text,
+            tags=tags,
+            role=role,
+            chat_title=chat.get("title", ""),
+        )
+        if getattr(self, "bookmarks_dialog", None) is not None and self.bookmarks_dialog.isVisible():
+            self._refresh_bookmarks_drawer()
+        return pinned, bm
+
+    def jump_to_bookmark(self, bookmark):
+        chat = self.find_chat(bookmark.chat_id)
+        if chat is None:
+            return False
+        self.tts.stop()
+        self.current_id = bookmark.chat_id
+        self.draft_chat = None
+        self.current_persona_id = chat.get("persona_id", "default")
+        self.update_persona_ui()
+        self.display_chat()
+        if 0 <= bookmark.message_index < len(self.bubbles):
+            self.scroll.ensureWidgetVisible(self.bubbles[bookmark.message_index])
+        return True
+
+    def _refresh_bookmarks_drawer(self):
+        dlg = getattr(self, "bookmarks_dialog", None)
+        if dlg is None:
+            return
+        selected_tag = dlg._tag_combo.currentData() or ""
+        query = dlg._search_edit.text().strip()
+        dlg._tag_combo.blockSignals(True)
+        dlg._tag_combo.clear()
+        dlg._tag_combo.addItem("All topics", "")
+        for tag in self.bookmark_store.all_tags():
+            dlg._tag_combo.addItem(f"#{tag}", tag)
+        idx = dlg._tag_combo.findData(selected_tag)
+        dlg._tag_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        dlg._tag_combo.blockSignals(False)
+
+        items = self.bookmark_store.list_bookmarks(tag=selected_tag or None, query=query or None)
+        dlg._list.clear()
+        for bm in items:
+            tag_str = ("  " + " ".join(f"#{t}" for t in bm.tags)) if bm.tags else ""
+            title = bm.chat_title or bm.chat_id[:8]
+            row = QListWidgetItem(f"★ [{title} #{bm.message_index}]{tag_str}\n    {bm.excerpt}")
+            row.setData(Qt.UserRole, bm.id)
+            dlg._list.addItem(row)
+
+    def open_bookmarks_drawer(self):
+        if getattr(self, "bookmarks_dialog", None) is None:
+            dlg = QDialog(self)
+            dlg.setWindowTitle("Pinned & Bookmarked Answers")
+            dlg.resize(520, 480)
+            layout = QVBoxLayout(dlg)
+
+            filter_row = QHBoxLayout()
+            search_edit = QLineEdit()
+            search_edit.setPlaceholderText("Filter pinned answers…")
+            tag_combo = QComboBox()
+            tag_combo.addItem("All topics", "")
+            filter_row.addWidget(search_edit, 1)
+            filter_row.addWidget(tag_combo)
+            layout.addLayout(filter_row)
+
+            bm_list = QListWidget()
+            layout.addWidget(bm_list, 1)
+
+            btn_row = QHBoxLayout()
+            jump_btn = QPushButton("Jump to Chat")
+            unpin_btn = QPushButton("Unpin")
+            unpin_btn.setProperty("variant", "danger")
+            close_btn = QPushButton("Close")
+            btn_row.addWidget(jump_btn)
+            btn_row.addWidget(unpin_btn)
+            btn_row.addStretch(1)
+            btn_row.addWidget(close_btn)
+            layout.addLayout(btn_row)
+
+            dlg._search_edit = search_edit
+            dlg._tag_combo = tag_combo
+            dlg._list = bm_list
+
+            def _selected_bm():
+                item = bm_list.currentItem()
+                return self.bookmark_store.get(item.data(Qt.UserRole)) if item else None
+
+            def _on_jump():
+                bm = _selected_bm()
+                if bm:
+                    self.jump_to_bookmark(bm)
+
+            def _on_unpin():
+                bm = _selected_bm()
+                if bm and self.bookmark_store.unpin(bm.id):
+                    self._refresh_bookmarks_drawer()
+                    for b in self.bubbles:
+                        b.update_bookmark_button()
+
+            search_edit.textChanged.connect(lambda _t: self._refresh_bookmarks_drawer())
+            tag_combo.currentIndexChanged.connect(lambda _i: self._refresh_bookmarks_drawer())
+            bm_list.itemDoubleClicked.connect(lambda _it: _on_jump())
+            jump_btn.clicked.connect(_on_jump)
+            unpin_btn.clicked.connect(_on_unpin)
+            close_btn.clicked.connect(dlg.close)
+            self.bookmarks_dialog = dlg
+
+        self._refresh_bookmarks_drawer()
+        self.bookmarks_dialog.show()
+        self.bookmarks_dialog.raise_()
+        self.bookmarks_dialog.activateWindow()
 
     def open_memory_dialog(self):
         if getattr(self, "memory_dialog", None) is None:
@@ -6328,11 +6483,12 @@ class JugnuWindow(QMainWindow):
         nodes = tree.get_active_path()
         if not nodes:
             self.show_welcome()
-        for node in nodes:
+        for idx, node in enumerate(nodes):
             siblings_info = tree.get_siblings(node.id)
             metrics = getattr(node, "metrics", None)
             self.add_bubble(node.role, node.content, timestamp=node.timestamp,
-                            metrics=metrics, node_id=node.id, siblings_info=siblings_info)
+                            metrics=metrics, node_id=node.id, siblings_info=siblings_info,
+                            message_index=idx)
         self.scroll_to_bottom()
 
     def get_chat_tree(self, chat):
@@ -6375,10 +6531,12 @@ class JugnuWindow(QMainWindow):
             layout.addWidget(widget, 0, Qt.AlignHCenter)
         self.messages_layout.insertWidget(self.messages_layout.count() - 1, welcome)
 
-    def add_bubble(self, role, text, timestamp=None, metrics=None, node_id=None, siblings_info=(0, 1, [])):
+    def add_bubble(self, role, text, timestamp=None, metrics=None, node_id=None, siblings_info=(0, 1, []), message_index=None):
         if not self.bubbles and self.messages_layout.count() > 1:
             self.clear_messages()  # the first message replaces the welcome splash
-        bubble = Bubble(self, role, text, timestamp, metrics=metrics, node_id=node_id, siblings_info=siblings_info)
+        if message_index is None:
+            message_index = len(self.bubbles)
+        bubble = Bubble(self, role, text, timestamp, metrics=metrics, node_id=node_id, siblings_info=siblings_info, message_index=message_index)
         bubble.fit(max_bubble_width(self.scroll.viewport().width()))
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
