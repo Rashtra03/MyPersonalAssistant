@@ -50,6 +50,7 @@ from models import (
 from extensions import get_extension_manager
 from personas import get_persona, list_personas
 from rag_engine import get_knowledge_base
+from model_router import ModelRouter, TASKS as ROUTER_TASKS
 from scheduler import CronEvaluator, ScheduledTask, TaskStore
 from search_engine import SearchEngine
 
@@ -307,6 +308,7 @@ def show_help():
     print("22. /chats               - List saved conversations")
     print("23. /tags                - List all conversation tags")
     print("24. /tag <add|remove|list> - Manage tags on the active chat")
+    print("25. /route [on|off|set|test|rules|log] - Configure task-based model routing")
     print("\nYou can also ask any general question.")
 
 
@@ -394,6 +396,58 @@ def use_prompt_template(manager: PromptLibraryManager, identifier: str):
     print("\nAssistant: Thinking...")
     answer = ask_ai(rendered)
     print("\nAssistant:", answer)
+
+
+def handle_route_command(args_str: str = "", *, router=None):
+    """Execute a CLI ``/route`` subcommand and return formatted output."""
+    mr = router or ModelRouter()
+    tokens = (args_str or "").strip().split()
+    subcmd = tokens[0].lower() if tokens else "rules"
+
+    if subcmd in ("help", "-h", "--help"):
+        return (
+            "Usage:\n"
+            "  /route [rules|status]            - Show routing status & task rules\n"
+            "  /route on|off                    - Enable or disable auto-routing\n"
+            "  /route set <task> <m1,m2> [fb1]  - Set preferred/fallback models for a task\n"
+            "  /route test <prompt>             - Preview which model would be selected\n"
+            "  /route log                       - Show recent routing decisions"
+        )
+
+    if subcmd in ("on", "enable"):
+        mr.set_enabled(True)
+        return "Model auto-routing enabled."
+
+    if subcmd in ("off", "disable"):
+        mr.set_enabled(False)
+        return "Model auto-routing disabled."
+
+    if subcmd == "set":
+        if len(tokens) < 3:
+            return f"Usage: /route set <{'|'.join(ROUTER_TASKS)}> <model1,model2> [fallback1,fallback2]"
+        task = tokens[1].lower()
+        pref = [m.strip() for m in tokens[2].split(",") if m.strip()]
+        fb = [m.strip() for m in tokens[3].split(",") if m.strip()] if len(tokens) >= 4 else None
+        try:
+            rule = mr.set_rule(task, pref, fallback_models=fb)
+            return f"Updated route for '{rule.task}': preferred={rule.preferred_models}, fallback={rule.fallback_models}"
+        except ValueError as exc:
+            return f"Route error: {exc}"
+
+    if subcmd == "test":
+        prompt = (args_str or "").strip()[len(tokens[0]):].strip()
+        if not prompt:
+            return "Usage: /route test <prompt>"
+        dec = mr.select_model(prompt)
+        return f"{dec.badge}\nReason: {dec.reason}"
+
+    if subcmd == "log":
+        history = mr.recent_decisions(limit=10)
+        if not history:
+            return "No routing decisions recorded yet."
+        return "\n".join(f"  - {d.badge} ({d.latency_ms:.1f} ms) — {d.reason}" for d in history)
+
+    return mr.format_rules()
 
 
 # ---------------- MAIN ASSISTANT ----------------
@@ -1027,6 +1081,11 @@ def run_assistant(model=None, persona_name="default", initial_files=None):
         # Performance analytics
         elif command in ["/stats", "/analytics", "/metrics"]:
             print(f"\nAssistant: {session_analytics.summary()}")
+
+        # Multi-model task-based router
+        elif command == "/route" or command.startswith("/route "):
+            route_args = user_input[6:].strip()
+            print("\n" + handle_route_command(route_args))
 
         # Memory commands
         elif command.startswith("/memory") or command.startswith("/remember") or command.startswith("/forget"):
