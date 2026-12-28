@@ -144,6 +144,7 @@ import jugnu_core as core
 from history_import import preview_import, commit_import
 from analytics import InferenceMetrics
 from automation_dialog import AutomationDialog
+from voice_commands import VoiceCommandRouter
 from bookmarks import BOOKMARKS_FILE, BookmarkStore
 from time_capsule import TimeCapsuleStore
 from conversation_tree import ConversationTree
@@ -492,11 +493,13 @@ class JugnuApp:
                               voice_id=self.voice_id)  # Offline voice output; runs on its own thread.
         self.stt_auto_punctuate, self.stt_silence_detection, self.stt_silence_timeout, \
             self.stt_noise_suppression, self.stt_hotkey = self.load_stt_prefs()
+        self.voice_router = VoiceCommandRouter(handlers=self._build_voice_command_handlers())
         self.stt = STTManager(
             silence_timeout=self.stt_silence_timeout if self.stt_silence_detection else 999.0,
             noise_suppression=self.stt_noise_suppression,
             auto_punctuate=self.stt_auto_punctuate,
             auto_capitalize=True,
+            command_router=self.voice_router,
         )
         self.hud_shown = False
         self._hotkey_pressed_time = 0.0
@@ -3244,6 +3247,76 @@ class JugnuWindow(QMainWindow):
             parent=self.root
         )
 
+    def _build_voice_command_handlers(self):
+        """Return allowlisted safe local action handlers for voice commands."""
+
+        def _read_last_reply(_match):
+            chat = self.current_chat() if hasattr(self, "current_chat") else None
+            messages = chat.get("messages", []) if chat else []
+            for msg in reversed(messages):
+                if msg.get("role") == "assistant" and msg.get("content"):
+                    return self.read_aloud(msg["content"])
+            return None
+
+        def _switch_theme(match):
+            target = (match.argument or "").strip().lower()
+            if target == "dark" and getattr(self, "dark_mode", False):
+                return None
+            if target == "light" and not getattr(self, "dark_mode", True):
+                return None
+            if hasattr(self, "toggle_theme"):
+                return self.toggle_theme()
+            return None
+
+        def _toggle_voice(match):
+            target = (match.argument or "").strip().lower()
+            enabled = getattr(self, "voice_enabled", False)
+            if target == "on" and enabled:
+                return None
+            if target == "off" and not enabled:
+                return None
+            if hasattr(self, "toggle_voice"):
+                return self.toggle_voice()
+            return None
+
+        def _summarize(match):
+            extra = (match.argument or "").strip()
+            prompt = f"Please summarize: {extra}" if extra else "Please summarize our conversation so far."
+            if hasattr(self, "input_box"):
+                try:
+                    self.input_box.delete("1.0", tk.END)
+                    self.input_box.insert(tk.INSERT, prompt)
+                    self.input_box.focus_set()
+                except Exception:
+                    try:
+                        self.input_box.setPlainText(prompt)
+                        self.input_box.setFocus()
+                    except Exception:
+                        pass
+            if hasattr(self, "send_message"):
+                return self.send_message()
+            return prompt
+
+        return {
+            "new_chat": lambda _m: self.new_chat() if hasattr(self, "new_chat") else None,
+            "read_aloud": _read_last_reply,
+            "stop_speaking": lambda _m: self.tts.stop() if hasattr(self, "tts") and self.tts else None,
+            "switch_theme": _switch_theme,
+            "summarize": _summarize,
+            "clear_chat": lambda _m: self.clear_chat() if hasattr(self, "clear_chat") else None,
+            "toggle_voice": _toggle_voice,
+            "open_tasks": lambda _m: self.open_automation_dialog() if hasattr(self, "open_automation_dialog") else None,
+            "open_memory": lambda _m: self.open_memory_dialog() if hasattr(self, "open_memory_dialog") else None,
+            "open_help": lambda _m: self.open_shortcuts_help() if hasattr(self, "open_shortcuts_help") else None,
+        }
+
+    def execute_voice_command(self, match):
+        """Dispatch a parsed :class:`VoiceCommandMatch` safely on the UI thread."""
+        if not match or not getattr(match, "matched", False):
+            return False
+        _, executed, _ = self.voice_router.dispatch(match.raw_text)
+        return executed
+
     def poll_stt(self):
         while not self.stt.event_queue.empty():
             try:
@@ -3276,6 +3349,8 @@ class JugnuWindow(QMainWindow):
             elif event_type == "level":
                 rms, bars = data
                 self.waveform_hud.update_levels(rms, bars)
+            elif event_type == "command":
+                self.execute_voice_command(data)
             elif event_type == "result":
                 text = data
                 if text:
