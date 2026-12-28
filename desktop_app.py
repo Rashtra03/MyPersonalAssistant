@@ -144,6 +144,7 @@ import jugnu_core as core
 from history_import import preview_import, commit_import
 from analytics import InferenceMetrics
 from automation_dialog import AutomationDialog
+from model_router import ModelRouter, ROUTER_CONFIG_FILE, TASKS as ROUTER_TASKS
 from usage_tracker import USAGE_FILE, UsageTracker
 from voice_commands import VoiceCommandRouter
 from bookmarks import BOOKMARKS_FILE, BookmarkStore
@@ -1799,6 +1800,9 @@ class JugnuWindow(QMainWindow):
 
         task_file = os.path.join(os.path.dirname(self.settings_file), core.TASKS_FILE) if os.path.dirname(self.settings_file) else core.TASKS_FILE
         self.task_store = TaskStore(task_file)
+        router_file = os.path.join(os.path.dirname(self.settings_file), ROUTER_CONFIG_FILE) if os.path.dirname(self.settings_file) else ROUTER_CONFIG_FILE
+        self.model_router = ModelRouter(router_file)
+        self.router_dialog = None
         usage_file = os.path.join(os.path.dirname(self.settings_file), USAGE_FILE) if os.path.dirname(self.settings_file) else USAGE_FILE
         self.usage_tracker = UsageTracker(usage_file)
         self.usage_dialog = None
@@ -1993,6 +1997,9 @@ class JugnuWindow(QMainWindow):
 
         task_file = os.path.join(os.path.dirname(self.settings_file), core.TASKS_FILE) if os.path.dirname(self.settings_file) else core.TASKS_FILE
         self.task_store = TaskStore(task_file)
+        router_file = os.path.join(os.path.dirname(self.settings_file), ROUTER_CONFIG_FILE) if os.path.dirname(self.settings_file) else ROUTER_CONFIG_FILE
+        self.model_router = ModelRouter(router_file)
+        self.router_dialog = None
         usage_file = os.path.join(os.path.dirname(self.settings_file), USAGE_FILE) if os.path.dirname(self.settings_file) else USAGE_FILE
         self.usage_tracker = UsageTracker(usage_file)
         self.usage_dialog = None
@@ -2096,6 +2103,11 @@ class JugnuWindow(QMainWindow):
         self.auto_btn.clicked.connect(self.open_automation_dialog)
         head.addWidget(self.auto_btn)
 
+        self.route_btn = QPushButton("🧭 Route", objectName="routeBtn")
+        self.route_btn.setCursor(Qt.PointingHandCursor)
+        self.route_btn.setToolTip("Task-based multi-model router & fallback rules")
+        self.route_btn.clicked.connect(self.open_router_dialog)
+        head.addWidget(self.route_btn)
         self.usage_btn = QPushButton("📊  Usage", objectName="usageBtn")
         self.usage_btn.setCursor(Qt.PointingHandCursor)
         self.usage_btn.setToolTip("Daily & weekly token and compute time budget tracker")
@@ -2913,6 +2925,55 @@ class JugnuWindow(QMainWindow):
         self.automation_dialog.raise_()
         self.automation_dialog.activateWindow()
 
+    def update_route_badge(self, decision):
+        if hasattr(self, "route_btn"):
+            self.route_btn.setText(f"🧭 {decision.task}" if not decision.override_used else "🧭 manual")
+            self.route_btn.setToolTip(f"{decision.badge}\n{decision.reason}")
+
+    def open_router_dialog(self):
+        if getattr(self, "router_dialog", None) is None:
+            dlg = QDialog(self)
+            dlg.setWindowTitle("Multi-Model Task Router")
+            dlg.resize(520, 420)
+            layout = QVBoxLayout(dlg)
+
+            toggle_row = QHBoxLayout()
+            toggle_btn = QPushButton("Auto-Routing: ON" if self.model_router.enabled else "Auto-Routing: OFF")
+            status_lbl = QLabel(f"Default: {self.model_router.default_model}")
+            toggle_row.addWidget(toggle_btn)
+            toggle_row.addWidget(status_lbl)
+            toggle_row.addStretch(1)
+            layout.addLayout(toggle_row)
+
+            editors = {}
+            for task in ROUTER_TASKS:
+                row = QHBoxLayout()
+                lbl = QLabel(f"{task.title()}:")
+                lbl.setFixedWidth(85)
+                pref_edit = QLineEdit()
+                pref_edit.setPlaceholderText("preferred models (comma-separated)")
+                fb_edit = QLineEdit()
+                fb_edit.setPlaceholderText("fallback models")
+                rule = self.model_router.rules.get(task)
+                if rule:
+                    pref_edit.setText(", ".join(rule.preferred_models))
+                    fb_edit.setText(", ".join(rule.fallback_models))
+                row.addWidget(lbl)
+                row.addWidget(pref_edit, 1)
+                row.addWidget(fb_edit, 1)
+                layout.addLayout(row)
+                editors[task] = (pref_edit, fb_edit)
+
+            log_box = QPlainTextEdit()
+            log_box.setReadOnly(True)
+            log_box.setMaximumHeight(110)
+            log_box.setPlaceholderText("Recent routing decisions will appear here.")
+            layout.addWidget(log_box, 1)
+
+            btn_row = QHBoxLayout()
+            save_btn = QPushButton("Save Rules")
+            close_btn = QPushButton("Close")
+            btn_row.addWidget(save_btn)
     def open_usage_dialog(self):
         if getattr(self, "usage_dialog", None) is None:
             dlg = QDialog(self)
@@ -3023,6 +3084,31 @@ class JugnuWindow(QMainWindow):
             btn_row.addWidget(close_btn)
             layout.addLayout(btn_row)
 
+            def _toggle():
+                new_state = self.model_router.set_enabled(not self.model_router.enabled)
+                toggle_btn.setText("Auto-Routing: ON" if new_state else "Auto-Routing: OFF")
+
+            def _save():
+                for t, (p_ed, f_ed) in editors.items():
+                    prefs = [m.strip() for m in p_ed.text().split(",") if m.strip()]
+                    fbs = [m.strip() for m in f_ed.text().split(",") if m.strip()]
+                    self.model_router.set_rule(t, prefs, fbs)
+                _refresh_log()
+
+            def _refresh_log():
+                items = self.model_router.recent_decisions(limit=8)
+                log_box.setPlainText("\n".join(f"{d.badge} ({d.latency_ms:.1f} ms) - {d.reason}" for d in items))
+
+            toggle_btn.clicked.connect(_toggle)
+            save_btn.clicked.connect(_save)
+            close_btn.clicked.connect(dlg.close)
+            dlg._refresh_log = _refresh_log
+            self.router_dialog = dlg
+
+        self.router_dialog._refresh_log()
+        self.router_dialog.show()
+        self.router_dialog.raise_()
+        self.router_dialog.activateWindow()
             state = {"days": 1}
 
             def _refresh():
