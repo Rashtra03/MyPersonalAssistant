@@ -290,23 +290,35 @@ class ScheduledTask:
     model: Optional[str] = None
     enabled: bool = True
     last_run: Optional[str] = None
-    last_status: str = "idle"  # idle, running, success, failed
+    last_status: str = "idle"  # idle, running, success, failed, paused, snoozed
     last_output: Optional[str] = None
     next_run: Optional[str] = None
     created_at: Optional[str] = None
     target_chat_id: Optional[str] = None
+    paused: bool = False
+    snoozed_until: Optional[str] = None
 
     def __post_init__(self):
         if not self.created_at:
             self.created_at = datetime.now().isoformat()
-        if not self.next_run and self.enabled:
+        if not self.next_run and self.enabled and not self.paused:
             self.update_next_run()
 
     def update_next_run(self, after_dt: Optional[datetime] = None) -> Optional[str]:
-        """Recalculate next_run timestamp using the cron expression."""
-        if not self.enabled:
+        """Recalculate next_run timestamp using cron expression or active snooze."""
+        if not self.enabled or self.paused:
             self.next_run = None
             return None
+        if self.snoozed_until:
+            ref = after_dt or datetime.now()
+            try:
+                snooze_dt = datetime.fromisoformat(self.snoozed_until)
+                if snooze_dt > ref:
+                    self.next_run = snooze_dt.isoformat()
+                    return self.next_run
+                self.snoozed_until = None
+            except Exception:
+                self.snoozed_until = None
         try:
             evaluator = CronEvaluator(self.cron_expression)
             next_dt = evaluator.next_run_after(after_dt)
@@ -318,19 +330,51 @@ class ScheduledTask:
 
     def is_due(self, now_dt: Optional[datetime] = None) -> bool:
         """Check if the task is currently due for execution."""
-        if not self.enabled:
+        if not self.enabled or self.paused:
             return False
+        if now_dt is None:
+            now_dt = datetime.now()
+        if self.snoozed_until:
+            try:
+                snooze_dt = datetime.fromisoformat(self.snoozed_until)
+                if now_dt < snooze_dt:
+                    return False
+            except Exception:
+                pass
         if not self.next_run:
             self.update_next_run(now_dt)
             if not self.next_run:
                 return False
-        if now_dt is None:
-            now_dt = datetime.now()
         try:
             target = datetime.fromisoformat(self.next_run)
             return now_dt >= target
         except Exception:
             return False
+
+    def upcoming_runs(self, count: int = 3, after_dt: Optional[datetime] = None) -> List[str]:
+        """Compute next `count` scheduled run timestamps respecting pause and snooze."""
+        if not self.enabled or self.paused or count <= 0:
+            return []
+        ref = after_dt or datetime.now()
+        runs: List[str] = []
+        cursor = ref
+        if self.snoozed_until:
+            try:
+                snooze_dt = datetime.fromisoformat(self.snoozed_until)
+                if snooze_dt > ref:
+                    runs.append(snooze_dt.isoformat())
+                    cursor = snooze_dt
+            except Exception:
+                pass
+        try:
+            evaluator = CronEvaluator(self.cron_expression)
+            while len(runs) < count:
+                nxt = evaluator.next_run_after(cursor)
+                runs.append(nxt.isoformat())
+                cursor = nxt
+        except Exception:
+            pass
+        return runs
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -351,6 +395,8 @@ class ScheduledTask:
             next_run=data.get("next_run"),
             created_at=data.get("created_at"),
             target_chat_id=data.get("target_chat_id"),
+            paused=bool(data.get("paused", False)),
+            snoozed_until=data.get("snoozed_until"),
         )
 
 
@@ -481,6 +527,99 @@ class TaskStore:
         with self._lock:
             return [t for t in self._tasks.values() if t.is_due(now_dt)]
 
+    def pause_job(self, task_id: str) -> Optional[ScheduledTask]:
+        """Pause a scheduled job without deleting or disabling its configuration."""
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task:
+                return None
+            task.paused = True
+            task.last_status = "paused"
+            task.next_run = None
+        self.save()
+        return task
+
+    def resume_job(self, task_id: str, after_dt: Optional[datetime] = None) -> Optional[ScheduledTask]:
+        """Resume a paused or snoozed job and recalculate its next run."""
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task:
+                return None
+            task.paused = False
+            task.enabled = True
+            task.snoozed_until = None
+            if task.last_status in ("paused", "snoozed"):
+                task.last_status = "idle"
+            task.update_next_run(after_dt)
+        self.save()
+        return task
+
+    def snooze_job(
+        self,
+        task_id: str,
+        minutes: int = 15,
+        from_dt: Optional[datetime] = None,
+    ) -> Optional[ScheduledTask]:
+        """Defer a job's next execution by `minutes` minutes."""
+        mins = int(minutes)
+        if mins <= 0:
+            raise ValueError("Snooze duration must be at least 1 minute.")
+        base = (from_dt or datetime.now()).replace(microsecond=0)
+        target_dt = base + timedelta(minutes=mins)
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task:
+                return None
+            task.paused = False
+            task.enabled = True
+            task.snoozed_until = target_dt.isoformat()
+            task.next_run = task.snoozed_until
+            task.last_status = "snoozed"
+        self.save()
+        return task
+
+    def get_upcoming_runs(
+        self,
+        limit: int = 15,
+        per_task: int = 3,
+        after_dt: Optional[datetime] = None,
+        include_paused: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Return chronologically ordered upcoming schedule timeline entries."""
+        ref = after_dt or datetime.now()
+        entries: List[Dict[str, Any]] = []
+        with self._lock:
+            tasks = list(self._tasks.values())
+
+        for task in tasks:
+            if not task.enabled:
+                continue
+            if task.paused:
+                if include_paused:
+                    entries.append({
+                        "task_id": task.id,
+                        "title": task.title,
+                        "run_at": None,
+                        "cron": task.cron_expression,
+                        "state": "paused",
+                        "snoozed_until": task.snoozed_until,
+                    })
+                continue
+            runs = task.upcoming_runs(count=per_task, after_dt=ref)
+            for idx, run_iso in enumerate(runs):
+                is_snoozed = idx == 0 and bool(task.snoozed_until) and run_iso == task.snoozed_until
+                entries.append({
+                    "task_id": task.id,
+                    "title": task.title,
+                    "run_at": run_iso,
+                    "cron": task.cron_expression,
+                    "state": "snoozed" if is_snoozed else "scheduled",
+                    "snoozed_until": task.snoozed_until if is_snoozed else None,
+                })
+
+        entries.sort(key=lambda e: (e["run_at"] is None, e["run_at"] or "~"))
+        return entries[:max(1, int(limit))]
+
 
 class BackgroundScheduler:
     """Thread-safe proactive background scheduler daemon."""
@@ -518,6 +657,34 @@ class BackgroundScheduler:
 
     def resume(self) -> None:
         self._paused = False
+
+    def pause_job(self, task_id: str) -> Optional[ScheduledTask]:
+        return self.store.pause_job(task_id)
+
+    def resume_job(self, task_id: str, after_dt: Optional[datetime] = None) -> Optional[ScheduledTask]:
+        return self.store.resume_job(task_id, after_dt=after_dt)
+
+    def snooze_job(
+        self,
+        task_id: str,
+        minutes: int = 15,
+        from_dt: Optional[datetime] = None,
+    ) -> Optional[ScheduledTask]:
+        return self.store.snooze_job(task_id, minutes=minutes, from_dt=from_dt)
+
+    def get_upcoming_runs(
+        self,
+        limit: int = 15,
+        per_task: int = 3,
+        after_dt: Optional[datetime] = None,
+        include_paused: bool = False,
+    ) -> List[Dict[str, Any]]:
+        return self.store.get_upcoming_runs(
+            limit=limit,
+            per_task=per_task,
+            after_dt=after_dt,
+            include_paused=include_paused,
+        )
 
     def start(self) -> None:
         """Start the background daemon thread."""
@@ -588,9 +755,10 @@ class BackgroundScheduler:
             last_output=snippet,
             last_run=now_str,
         )
-        # Advance next_run time
+        # Advance next_run time and clear any consumed snooze
+        task.snoozed_until = None
         task.update_next_run(datetime.now())
-        self.store.update(task.id, next_run=task.next_run)
+        self.store.update(task.id, next_run=task.next_run, snoozed_until=None)
 
         if self.on_task_finished:
             try:

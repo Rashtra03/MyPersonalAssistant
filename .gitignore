@@ -23,6 +23,8 @@ workspaces.json
 macros.json
 rag_index.json
 memories.json
+knowledge_graph.json
+clipboard_history.json
 backups/
 jugnu_memory.json
 jugnu_tasks.json
