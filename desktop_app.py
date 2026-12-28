@@ -143,6 +143,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QF
 import jugnu_core as core
 from history_import import preview_import, commit_import
 from analytics import InferenceMetrics
+from message_stats import get_message_counts
 from automation_dialog import AutomationDialog
 from voice_commands import VoiceCommandRouter
 from bookmarks import BOOKMARKS_FILE, BookmarkStore
@@ -1324,6 +1325,15 @@ class Bubble(QFrame):
         self.body.anchorClicked.connect(self.on_link)
         self.body.copy_all.connect(self.copy_message)
         layout.addWidget(self.body)
+        if not is_user and text.strip():
+            words, minutes = get_message_counts(text)
+            word_key = "message_stats_word" if words == 1 else "message_stats_words"
+            minute_key = "message_stats_minute" if minutes == 1 else "message_stats_minutes"
+            stats = app.t("message_stats_label", words=app.t(word_key, count=words),
+                          minutes=app.t(minute_key, count=minutes))
+            self.stats_label = QLabel(stats)
+            self.stats_label.setObjectName("bubbleTime")
+            layout.addWidget(self.stats_label)
 
     def small_button(self, text, slot):
         button = QPushButton(text)
@@ -6953,7 +6963,7 @@ class JugnuWindow(QMainWindow):
             self.streaming_bubble_info = None
             return None
 
-    def add_bubble(self, role, text, timestamp=None, node_id=None, sibling_info=(1, 1), images=None, trace=None):
+    def _legacy_tk_add_bubble(self, role, text, timestamp=None, node_id=None, sibling_info=(1, 1), images=None, trace=None):
         c = self.colors
         is_user = role == "user"
         c = getattr(self, "colors", LIGHT)
@@ -7081,7 +7091,6 @@ class JugnuWindow(QMainWindow):
         measure_text = text if segments is None else self.measure_text(segments)
         calc_cols = self.compute_bubble_cols(measure_text, canvas_w)
 
-        txt = tk.Text(bubble, font=self.bubble_font, wrap="word", width=calc_cols,
         txt = tk.Text(bubble, font=self.bubble_font, wrap="word", width=18,
                       relief="flat", bd=0, highlightthickness=0,
                       bg=bubble["bg"], fg=c["text"],
