@@ -52,6 +52,7 @@ from personas import get_persona, list_personas
 from rag_engine import get_knowledge_base
 from scheduler import CronEvaluator, ScheduledTask, TaskStore
 from search_engine import SearchEngine
+from usage_tracker import UsageTracker
 
 # calculate() and is_time_question() now live in core.py; they stay importable from here.
 __all__ = ["calculate", "is_time_question", "ask_ai", "run_assistant", "session_analytics"]
@@ -307,6 +308,7 @@ def show_help():
     print("22. /chats               - List saved conversations")
     print("23. /tags                - List all conversation tags")
     print("24. /tag <add|remove|list> - Manage tags on the active chat")
+    print("25. /usage [today|week|budget|reset] - Local token & compute budget tracker")
     print("\nYou can also ask any general question.")
 
 
@@ -394,6 +396,57 @@ def use_prompt_template(manager: PromptLibraryManager, identifier: str):
     print("\nAssistant: Thinking...")
     answer = ask_ai(rendered)
     print("\nAssistant:", answer)
+
+
+def handle_usage_command(args_str: str = "", *, tracker=None):
+    """Execute a CLI ``/usage`` subcommand and return the formatted summary."""
+    ut = tracker or UsageTracker()
+    tokens = (args_str or "").strip().split()
+    subcmd = tokens[0].lower() if tokens else "today"
+
+    if subcmd in ("help", "-h", "--help"):
+        return (
+            "Usage:\n"
+            "  /usage [today|daily]      - Show today's usage & soft-limit alerts\n"
+            "  /usage week|weekly        - Show 7-day rolling usage summary\n"
+            "  /usage budget [tok] [prm] [sec] - View or update daily soft limits\n"
+            "  /usage reset              - Clear recorded usage metrics"
+        )
+
+    if subcmd in ("week", "weekly", "7d"):
+        return ut.format_summary(days=7)
+
+    if subcmd == "reset":
+        count = ut.clear()
+        return f"Cleared {count} usage record(s)."
+
+    if subcmd == "budget":
+        if len(tokens) == 1:
+            b = ut.budget
+            dur_s = (b.daily_duration_ms_limit / 1000.0) if b.daily_duration_ms_limit else 0
+            return (
+                f"Daily Soft Limits: tokens={b.daily_token_limit or 'off'}, "
+                f"prompts={b.daily_prompt_limit or 'off'}, "
+                f"compute={dur_s:.0f}s (warn at {b.warning_ratio * 100:.0f}%)"
+            )
+        try:
+            tok_lim = int(tokens[1]) if len(tokens) >= 2 else ut.budget.daily_token_limit
+            prm_lim = int(tokens[2]) if len(tokens) >= 3 else ut.budget.daily_prompt_limit
+            dur_lim = float(tokens[3]) * 1000.0 if len(tokens) >= 4 else ut.budget.daily_duration_ms_limit
+            b = ut.set_budget(
+                daily_token_limit=tok_lim,
+                daily_prompt_limit=prm_lim,
+                daily_duration_ms_limit=dur_lim,
+            )
+            dur_s = (b.daily_duration_ms_limit / 1000.0) if b.daily_duration_ms_limit else 0
+            return (
+                f"Updated daily soft limits: tokens={b.daily_token_limit or 'off'}, "
+                f"prompts={b.daily_prompt_limit or 'off'}, compute={dur_s:.0f}s."
+            )
+        except ValueError:
+            return "Usage: /usage budget <daily_tokens> [daily_prompts] [daily_seconds]"
+
+    return ut.format_summary(days=1)
 
 
 # ---------------- MAIN ASSISTANT ----------------
@@ -1027,6 +1080,11 @@ def run_assistant(model=None, persona_name="default", initial_files=None):
         # Performance analytics
         elif command in ["/stats", "/analytics", "/metrics"]:
             print(f"\nAssistant: {session_analytics.summary()}")
+
+        # Daily/weekly token & inference-time budget tracker
+        elif command == "/usage" or command.startswith("/usage "):
+            usage_args = user_input[6:].strip()
+            print("\n" + handle_usage_command(usage_args))
 
         # Memory commands
         elif command.startswith("/memory") or command.startswith("/remember") or command.startswith("/forget"):

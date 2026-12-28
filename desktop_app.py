@@ -143,6 +143,7 @@ import jugnu_core as core
 from history_import import preview_import, commit_import
 from analytics import InferenceMetrics
 from automation_dialog import AutomationDialog
+from usage_tracker import USAGE_FILE, UsageTracker
 from conversation_tree import ConversationTree
 from command_palette import Command, CommandPaletteDialog, CommandRegistry, ShortcutsHelpDialog
 from context_ingest import (
@@ -1759,6 +1760,9 @@ class JugnuWindow(QMainWindow):
 
         task_file = os.path.join(os.path.dirname(self.settings_file), core.TASKS_FILE) if os.path.dirname(self.settings_file) else core.TASKS_FILE
         self.task_store = TaskStore(task_file)
+        usage_file = os.path.join(os.path.dirname(self.settings_file), USAGE_FILE) if os.path.dirname(self.settings_file) else USAGE_FILE
+        self.usage_tracker = UsageTracker(usage_file)
+        self.usage_dialog = None
         self.scheduler = BackgroundScheduler(self.task_store, check_interval=5.0, executor_fn=self._execute_scheduled_task)
         self.scheduler.on_task_finished = self.on_scheduled_task_finished
         self.scheduler.start()
@@ -1947,6 +1951,9 @@ class JugnuWindow(QMainWindow):
 
         task_file = os.path.join(os.path.dirname(self.settings_file), core.TASKS_FILE) if os.path.dirname(self.settings_file) else core.TASKS_FILE
         self.task_store = TaskStore(task_file)
+        usage_file = os.path.join(os.path.dirname(self.settings_file), USAGE_FILE) if os.path.dirname(self.settings_file) else USAGE_FILE
+        self.usage_tracker = UsageTracker(usage_file)
+        self.usage_dialog = None
         self.scheduler = BackgroundScheduler(self.task_store, check_interval=5.0, executor_fn=self._execute_scheduled_task)
         self.scheduler.on_task_finished = self.on_scheduled_task_finished
         self.scheduler.start()
@@ -2043,6 +2050,12 @@ class JugnuWindow(QMainWindow):
         self.auto_btn.setCursor(Qt.PointingHandCursor)
         self.auto_btn.clicked.connect(self.open_automation_dialog)
         head.addWidget(self.auto_btn)
+
+        self.usage_btn = QPushButton("📊  Usage", objectName="usageBtn")
+        self.usage_btn.setCursor(Qt.PointingHandCursor)
+        self.usage_btn.setToolTip("Daily & weekly token and compute time budget tracker")
+        self.usage_btn.clicked.connect(self.open_usage_dialog)
+        head.addWidget(self.usage_btn)
         self.import_btn = QPushButton("Import chats", objectName="importBtn")
         self.import_btn.setCursor(Qt.PointingHandCursor)
         self.import_btn.clicked.connect(self.open_history_import)
@@ -2841,6 +2854,62 @@ class JugnuWindow(QMainWindow):
         self.automation_dialog.show()
         self.automation_dialog.raise_()
         self.automation_dialog.activateWindow()
+
+    def open_usage_dialog(self):
+        if getattr(self, "usage_dialog", None) is None:
+            dlg = QDialog(self)
+            dlg.setWindowTitle("Local Usage & Budget Summary")
+            dlg.resize(480, 380)
+            layout = QVBoxLayout(dlg)
+
+            range_row = QHBoxLayout()
+            today_btn = QPushButton("Today")
+            week_btn = QPushButton("7 Days")
+            refresh_btn = QPushButton("Refresh")
+            range_row.addWidget(today_btn)
+            range_row.addWidget(week_btn)
+            range_row.addStretch(1)
+            range_row.addWidget(refresh_btn)
+            layout.addLayout(range_row)
+
+            summary_box = QPlainTextEdit()
+            summary_box.setReadOnly(True)
+            layout.addWidget(summary_box, 1)
+
+            btn_row = QHBoxLayout()
+            reset_btn = QPushButton("Reset Log")
+            reset_btn.setProperty("variant", "danger")
+            close_btn = QPushButton("Close")
+            btn_row.addWidget(reset_btn)
+            btn_row.addStretch(1)
+            btn_row.addWidget(close_btn)
+            layout.addLayout(btn_row)
+
+            state = {"days": 1}
+
+            def _refresh():
+                summary_box.setPlainText(self.usage_tracker.format_summary(days=state["days"]))
+
+            def _set_days(n):
+                state["days"] = n
+                _refresh()
+
+            def _reset():
+                self.usage_tracker.clear()
+                _refresh()
+
+            today_btn.clicked.connect(lambda: _set_days(1))
+            week_btn.clicked.connect(lambda: _set_days(7))
+            refresh_btn.clicked.connect(_refresh)
+            reset_btn.clicked.connect(_reset)
+            close_btn.clicked.connect(dlg.close)
+            dlg._refresh_usage = _refresh
+            self.usage_dialog = dlg
+
+        self.usage_dialog._refresh_usage()
+        self.usage_dialog.show()
+        self.usage_dialog.raise_()
+        self.usage_dialog.activateWindow()
 
     def open_memory_dialog(self):
         if getattr(self, "memory_dialog", None) is None:
