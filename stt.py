@@ -967,12 +967,14 @@ class STTManager:
                  noise_suppression: bool = True,
                  auto_punctuate: bool = True,
                  auto_capitalize: bool = True,
-                 filter_silence: bool = True):
+                 filter_silence: bool = True,
+                 command_router=None):
         self.silence_timeout = silence_timeout
         self.noise_suppression = noise_suppression
         self.auto_punctuate = auto_punctuate
         self.auto_capitalize = auto_capitalize
         self.filter_silence = filter_silence
+        self.command_router = command_router
 
         # Hardware & model detection
         if capture is False:
@@ -1006,6 +1008,7 @@ class STTManager:
         self.on_state_change: Optional[Callable[[str], None]] = None
         self.on_level: Optional[Callable[[float, list[float]], None]] = None
         self.on_result: Optional[Callable[[str], None]] = None
+        self.on_command: Optional[Callable[[object], None]] = None
         self.on_error: Optional[Callable[[str], None]] = None
 
     @property
@@ -1176,6 +1179,18 @@ class STTManager:
                 auto_capitalize=self.auto_capitalize
             )
             self._set_state(STTState.IDLE)
+            if self.command_router is not None and formatted_text:
+                match = self.command_router.parse(formatted_text)
+                if match.matched:
+                    self.event_queue.put(("command", match))
+                    if self.on_command:
+                        try:
+                            self.on_command(match)
+                        except Exception:
+                            pass
+                    return
+                if match.wake_word is not None:
+                    formatted_text = match.cleaned_text
             self.event_queue.put(("result", formatted_text))
             if self.on_result:
                 try:

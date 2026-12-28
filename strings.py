@@ -410,6 +410,15 @@ STRINGS = {
         "mem_delete_btn": "Forget",
         "mem_clear_btn": "Wipe All",
         "mem_error_title": "Memory Error",
+        # Clipboard History Quick-Paste
+        "clip_btn": "📋 Clips",
+        "clip_title": "Smart Clipboard History",
+        "clip_search_label": "Search (keyword or regex):",
+        "clip_regex_label": "Regex",
+        "clip_insert_btn": "Insert into Chat",
+        "clip_pin_btn": "📌 Pin / Unpin",
+        "clip_capture_btn": "Capture Now",
+        "clip_delete_btn": "Delete",
         # Search and Export
         "search_placeholder": "🔍 Search chats... (Ctrl+F)",
         "search_matches_count": "{count} found",
@@ -441,6 +450,10 @@ STRINGS = {
         "auto_task_run": "Run Now",
         "auto_task_pause": "Pause Scheduler",
         "auto_task_resume": "Resume Scheduler",
+        "auto_timeline_title": "Upcoming Runs & Reminder Timeline",
+        "auto_job_pause": "Pause Job",
+        "auto_job_resume": "Resume Job",
+        "auto_job_snooze": "Snooze 15m",
         "auto_notify_success": "Task “{name}” completed successfully.",
         "auto_notify_error": "Task “{name}” failed: {error}",
         # Analytics and HUD
@@ -953,6 +966,15 @@ STRINGS = {
         "mem_delete_btn": "Bhula Dein",
         "mem_clear_btn": "Sab Saaf Karein",
         "mem_error_title": "Memory Error",
+        # Clipboard History Quick-Paste
+        "clip_btn": "📋 Clips",
+        "clip_title": "Smart Clipboard History",
+        "clip_search_label": "Search (keyword ya regex):",
+        "clip_regex_label": "Regex",
+        "clip_insert_btn": "Chat Mein Daalein",
+        "clip_pin_btn": "📌 Pin / Unpin",
+        "clip_capture_btn": "Abhi Capture Karein",
+        "clip_delete_btn": "Delete",
         # Search and Export
         "search_placeholder": "🔍 Chats dhoondein... (Ctrl+F)",
         "search_matches_count": "{count} mile",
@@ -984,6 +1006,10 @@ STRINGS = {
         "auto_task_run": "Abhi Chalao",
         "auto_task_pause": "Scheduler Roko",
         "auto_task_resume": "Scheduler Shuru Karo",
+        "auto_timeline_title": "Aane Wale Runs aur Reminder Timeline",
+        "auto_job_pause": "Job Roko",
+        "auto_job_resume": "Job Chalu Karo",
+        "auto_job_snooze": "15m Snooze",
         "auto_notify_success": "Task “{name}” safaltapoorvak pura ho gaya.",
         "auto_notify_error": "Task “{name}” fail ho gaya: {error}",
         # Analytics and HUD

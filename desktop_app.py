@@ -54,6 +54,7 @@ from chat_tree import ChatTree, ensure_chat_tree, sync_chat_tree
 from vision_ingest import load_clipboard_image, load_image_file, resolve_vision_model
 from tool_sandbox import ToolAgentLoop
 from memory_store import MemoryStore
+from clipboard_history import ClipboardHistoryManager
 
 APP_TITLE = "JUGNU | Just an Unusually Genius Neural Utility"
 HISTORY_FILE = "jugnu_history.json"
@@ -144,6 +145,10 @@ from history_import import preview_import, commit_import
 from analytics import InferenceMetrics
 from automation_dialog import AutomationDialog
 from model_router import ModelRouter, ROUTER_CONFIG_FILE, TASKS as ROUTER_TASKS
+from usage_tracker import USAGE_FILE, UsageTracker
+from voice_commands import VoiceCommandRouter
+from bookmarks import BOOKMARKS_FILE, BookmarkStore
+from time_capsule import TimeCapsuleStore
 from conversation_tree import ConversationTree
 from command_palette import Command, CommandPaletteDialog, CommandRegistry, ShortcutsHelpDialog
 from context_ingest import (
@@ -490,11 +495,13 @@ class JugnuApp:
                               voice_id=self.voice_id)  # Offline voice output; runs on its own thread.
         self.stt_auto_punctuate, self.stt_silence_detection, self.stt_silence_timeout, \
             self.stt_noise_suppression, self.stt_hotkey = self.load_stt_prefs()
+        self.voice_router = VoiceCommandRouter(handlers=self._build_voice_command_handlers())
         self.stt = STTManager(
             silence_timeout=self.stt_silence_timeout if self.stt_silence_detection else 999.0,
             noise_suppression=self.stt_noise_suppression,
             auto_punctuate=self.stt_auto_punctuate,
             auto_capitalize=True,
+            command_router=self.voice_router,
         )
         self.hud_shown = False
         self._hotkey_pressed_time = 0.0
@@ -544,6 +551,9 @@ class JugnuApp:
         self.tool_loop = None
         self.memory_store = MemoryStore()
         self.memory_win = None
+        self.clipboard_history = ClipboardHistoryManager()
+        self.clip_win = None
+        self._last_clip_seen = None
         self._warming_up = False
         self._offline_retry_timer = None
 
@@ -582,6 +592,7 @@ class JugnuApp:
         self.poll_speech()
         self.poll_stt()
         self.poll_vault()
+        self.poll_clipboard()
         if self.vault.is_vault_enabled() and self.vault.is_locked:
             self.root.after(350, self.open_unlock_vault_dialog)
 
@@ -998,6 +1009,10 @@ class JugnuApp:
                                      relief="flat", font=("Segoe UI", 9, "bold"), padx=8, pady=12)
         self.attach_img_btn.pack(side="right", padx=(0, 8))
 
+        self.clip_btn = Button(self.input_row, command=self.open_clipboard_dialog,
+                               relief="flat", font=("Segoe UI", 9, "bold"), padx=8, pady=12)
+        self.clip_btn.pack(side="right", padx=(0, 8))
+
         self.privacy_btn = Button(self.input_row, command=self.toggle_privacy_mode,
                                   relief="flat", font=("Segoe UI", 9, "bold"), padx=10, pady=12)
         self.privacy_btn.pack(side="right", padx=(0, 8))
@@ -1213,12 +1228,14 @@ class BubbleText(QTextBrowser):
 class Bubble(QFrame):
     """One chat message: name, time, Copy (and Read aloud for replies) above the text."""
 
-    def __init__(self, app, role, text, timestamp=None, metrics=None, node_id=None, siblings_info=(0, 1, [])):
+    def __init__(self, app, role, text, timestamp=None, metrics=None, node_id=None, siblings_info=(0, 1, []), message_index=None):
         super().__init__()
         self.app, self.text = app, text
+        self.role = role
         self.metrics = metrics
         self.node_id = node_id
         self.siblings_info = siblings_info
+        self.message_index = message_index
         is_user = role == "user"
         self.setObjectName("bubble")
         self.setProperty("role", "user" if is_user else "assistant")
@@ -1287,6 +1304,10 @@ class Bubble(QFrame):
                 self.hud_btn.setObjectName("hudBadge")
                 self.hud_btn.setToolTip(metrics_obj.tooltip)
                 header.addWidget(self.hud_btn)
+        self.bookmark_btn = self.small_button("☆", self.toggle_bookmark)
+        self.bookmark_btn.setToolTip("Pin / Bookmark message")
+        header.addWidget(self.bookmark_btn)
+        self.update_bookmark_button()
         self.copy_btn = self.small_button(COPY_TEXT, self.copy_message)
         header.addWidget(self.copy_btn)
         self.read_btn = None
@@ -1332,6 +1353,25 @@ class Bubble(QFrame):
         self.copy_btn.setProperty("state", "copied")
         repolish(self.copy_btn)
         QTimer.singleShot(1500, self, self.reset_copy_button)
+
+    def update_bookmark_button(self):
+        store = getattr(self.app, "bookmark_store", None)
+        chat_id = getattr(self.app, "current_id", None)
+        pinned = (
+            store is not None
+            and chat_id is not None
+            and self.message_index is not None
+            and store.is_pinned(chat_id, self.message_index)
+        )
+        self.bookmark_btn.setText("★" if pinned else "☆")
+        self.bookmark_btn.setToolTip("Unpin bookmark" if pinned else "Pin / Bookmark message")
+        self.bookmark_btn.setProperty("state", "copied" if pinned else "")
+        repolish(self.bookmark_btn)
+
+    def toggle_bookmark(self):
+        if hasattr(self.app, "toggle_message_bookmark"):
+            self.app.toggle_message_bookmark(self.message_index, self.text, self.role)
+        self.update_bookmark_button()
 
     def reset_copy_button(self):
         self.copy_btn.setText(COPY_TEXT)
@@ -1763,6 +1803,12 @@ class JugnuWindow(QMainWindow):
         router_file = os.path.join(os.path.dirname(self.settings_file), ROUTER_CONFIG_FILE) if os.path.dirname(self.settings_file) else ROUTER_CONFIG_FILE
         self.model_router = ModelRouter(router_file)
         self.router_dialog = None
+        usage_file = os.path.join(os.path.dirname(self.settings_file), USAGE_FILE) if os.path.dirname(self.settings_file) else USAGE_FILE
+        self.usage_tracker = UsageTracker(usage_file)
+        self.usage_dialog = None
+        bookmarks_file = os.path.join(os.path.dirname(self.settings_file), BOOKMARKS_FILE) if os.path.dirname(self.settings_file) else BOOKMARKS_FILE
+        self.bookmark_store = BookmarkStore(bookmarks_file)
+        self.bookmarks_dialog = None
         self.scheduler = BackgroundScheduler(self.task_store, check_interval=5.0, executor_fn=self._execute_scheduled_task)
         self.scheduler.on_task_finished = self.on_scheduled_task_finished
         self.scheduler.start()
@@ -1954,6 +2000,12 @@ class JugnuWindow(QMainWindow):
         router_file = os.path.join(os.path.dirname(self.settings_file), ROUTER_CONFIG_FILE) if os.path.dirname(self.settings_file) else ROUTER_CONFIG_FILE
         self.model_router = ModelRouter(router_file)
         self.router_dialog = None
+        usage_file = os.path.join(os.path.dirname(self.settings_file), USAGE_FILE) if os.path.dirname(self.settings_file) else USAGE_FILE
+        self.usage_tracker = UsageTracker(usage_file)
+        self.usage_dialog = None
+        bookmarks_file = os.path.join(os.path.dirname(self.settings_file), BOOKMARKS_FILE) if os.path.dirname(self.settings_file) else BOOKMARKS_FILE
+        self.bookmark_store = BookmarkStore(bookmarks_file)
+        self.bookmarks_dialog = None
         self.scheduler = BackgroundScheduler(self.task_store, check_interval=5.0, executor_fn=self._execute_scheduled_task)
         self.scheduler.on_task_finished = self.on_scheduled_task_finished
         self.scheduler.start()
@@ -2056,6 +2108,16 @@ class JugnuWindow(QMainWindow):
         self.route_btn.setToolTip("Task-based multi-model router & fallback rules")
         self.route_btn.clicked.connect(self.open_router_dialog)
         head.addWidget(self.route_btn)
+        self.usage_btn = QPushButton("📊  Usage", objectName="usageBtn")
+        self.usage_btn.setCursor(Qt.PointingHandCursor)
+        self.usage_btn.setToolTip("Daily & weekly token and compute time budget tracker")
+        self.usage_btn.clicked.connect(self.open_usage_dialog)
+        head.addWidget(self.usage_btn)
+        self.bookmarks_btn = QPushButton("★  Pins", objectName="bookmarksBtn")
+        self.bookmarks_btn.setCursor(Qt.PointingHandCursor)
+        self.bookmarks_btn.setToolTip("Open pinned & topic-tagged answers drawer")
+        self.bookmarks_btn.clicked.connect(self.open_bookmarks_drawer)
+        head.addWidget(self.bookmarks_btn)
         self.import_btn = QPushButton("Import chats", objectName="importBtn")
         self.import_btn.setCursor(Qt.PointingHandCursor)
         self.import_btn.clicked.connect(self.open_history_import)
@@ -2067,6 +2129,12 @@ class JugnuWindow(QMainWindow):
         self.memory_btn.clicked.connect(self.open_memory_dialog)
         head.addWidget(self.memory_btn)
         QShortcut(QKeySequence("Ctrl+M"), self, self.open_memory_dialog)
+
+        self.capsule_btn = QPushButton("🕰  Capsule", objectName="capsuleBtn")
+        self.capsule_btn.setCursor(Qt.PointingHandCursor)
+        self.capsule_btn.clicked.connect(self.open_time_capsule_dialog)
+        head.addWidget(self.capsule_btn)
+        QShortcut(QKeySequence("Ctrl+Shift+T"), self, self.open_time_capsule_dialog)
 
         self.ext_btn = QPushButton("⚡ Extensions", objectName="extBtn")
         self.ext_btn.setCursor(Qt.PointingHandCursor)
@@ -2442,6 +2510,8 @@ class JugnuWindow(QMainWindow):
         img_fg = c["accent"] if getattr(self, "pending_images", None) else c["muted"]
         self.attach_img_btn.configure(bg=img_bg, fg=img_fg, activebackground=c["border"],
                                       activeforeground=c["text"], cursor="hand2")
+        self.clip_btn.configure(bg=c["sidebar"], fg=c["muted"], activebackground=c["border"],
+                                activeforeground=c["text"], cursor="hand2")
         priv_bg = c["sidebar"] if self.privacy_mode == "off" else c["panel"]
         priv_fg = c["muted"] if self.privacy_mode == "off" else c["accent"]
         self.privacy_btn.configure(bg=priv_bg, fg=priv_fg, activebackground=c["border"],
@@ -2904,6 +2974,112 @@ class JugnuWindow(QMainWindow):
             save_btn = QPushButton("Save Rules")
             close_btn = QPushButton("Close")
             btn_row.addWidget(save_btn)
+    def open_usage_dialog(self):
+        if getattr(self, "usage_dialog", None) is None:
+            dlg = QDialog(self)
+            dlg.setWindowTitle("Local Usage & Budget Summary")
+            dlg.resize(480, 380)
+            layout = QVBoxLayout(dlg)
+
+            range_row = QHBoxLayout()
+            today_btn = QPushButton("Today")
+            week_btn = QPushButton("7 Days")
+            refresh_btn = QPushButton("Refresh")
+            range_row.addWidget(today_btn)
+            range_row.addWidget(week_btn)
+            range_row.addStretch(1)
+            range_row.addWidget(refresh_btn)
+            layout.addLayout(range_row)
+
+            summary_box = QPlainTextEdit()
+            summary_box.setReadOnly(True)
+            layout.addWidget(summary_box, 1)
+
+            btn_row = QHBoxLayout()
+            reset_btn = QPushButton("Reset Log")
+            reset_btn.setProperty("variant", "danger")
+            close_btn = QPushButton("Close")
+            btn_row.addWidget(reset_btn)
+    def toggle_message_bookmark(self, message_index, text, role="assistant", tags=None):
+        chat = self.current_chat()
+        if not chat or message_index is None:
+            return False, None
+        pinned, bm = self.bookmark_store.toggle_pin(
+            chat_id=chat["id"],
+            message_index=message_index,
+            excerpt=text,
+            tags=tags,
+            role=role,
+            chat_title=chat.get("title", ""),
+        )
+        if getattr(self, "bookmarks_dialog", None) is not None and self.bookmarks_dialog.isVisible():
+            self._refresh_bookmarks_drawer()
+        return pinned, bm
+
+    def jump_to_bookmark(self, bookmark):
+        chat = self.find_chat(bookmark.chat_id)
+        if chat is None:
+            return False
+        self.tts.stop()
+        self.current_id = bookmark.chat_id
+        self.draft_chat = None
+        self.current_persona_id = chat.get("persona_id", "default")
+        self.update_persona_ui()
+        self.display_chat()
+        if 0 <= bookmark.message_index < len(self.bubbles):
+            self.scroll.ensureWidgetVisible(self.bubbles[bookmark.message_index])
+        return True
+
+    def _refresh_bookmarks_drawer(self):
+        dlg = getattr(self, "bookmarks_dialog", None)
+        if dlg is None:
+            return
+        selected_tag = dlg._tag_combo.currentData() or ""
+        query = dlg._search_edit.text().strip()
+        dlg._tag_combo.blockSignals(True)
+        dlg._tag_combo.clear()
+        dlg._tag_combo.addItem("All topics", "")
+        for tag in self.bookmark_store.all_tags():
+            dlg._tag_combo.addItem(f"#{tag}", tag)
+        idx = dlg._tag_combo.findData(selected_tag)
+        dlg._tag_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        dlg._tag_combo.blockSignals(False)
+
+        items = self.bookmark_store.list_bookmarks(tag=selected_tag or None, query=query or None)
+        dlg._list.clear()
+        for bm in items:
+            tag_str = ("  " + " ".join(f"#{t}" for t in bm.tags)) if bm.tags else ""
+            title = bm.chat_title or bm.chat_id[:8]
+            row = QListWidgetItem(f"★ [{title} #{bm.message_index}]{tag_str}\n    {bm.excerpt}")
+            row.setData(Qt.UserRole, bm.id)
+            dlg._list.addItem(row)
+
+    def open_bookmarks_drawer(self):
+        if getattr(self, "bookmarks_dialog", None) is None:
+            dlg = QDialog(self)
+            dlg.setWindowTitle("Pinned & Bookmarked Answers")
+            dlg.resize(520, 480)
+            layout = QVBoxLayout(dlg)
+
+            filter_row = QHBoxLayout()
+            search_edit = QLineEdit()
+            search_edit.setPlaceholderText("Filter pinned answers…")
+            tag_combo = QComboBox()
+            tag_combo.addItem("All topics", "")
+            filter_row.addWidget(search_edit, 1)
+            filter_row.addWidget(tag_combo)
+            layout.addLayout(filter_row)
+
+            bm_list = QListWidget()
+            layout.addWidget(bm_list, 1)
+
+            btn_row = QHBoxLayout()
+            jump_btn = QPushButton("Jump to Chat")
+            unpin_btn = QPushButton("Unpin")
+            unpin_btn.setProperty("variant", "danger")
+            close_btn = QPushButton("Close")
+            btn_row.addWidget(jump_btn)
+            btn_row.addWidget(unpin_btn)
             btn_row.addStretch(1)
             btn_row.addWidget(close_btn)
             layout.addLayout(btn_row)
@@ -2933,6 +3109,63 @@ class JugnuWindow(QMainWindow):
         self.router_dialog.show()
         self.router_dialog.raise_()
         self.router_dialog.activateWindow()
+            state = {"days": 1}
+
+            def _refresh():
+                summary_box.setPlainText(self.usage_tracker.format_summary(days=state["days"]))
+
+            def _set_days(n):
+                state["days"] = n
+                _refresh()
+
+            def _reset():
+                self.usage_tracker.clear()
+                _refresh()
+
+            today_btn.clicked.connect(lambda: _set_days(1))
+            week_btn.clicked.connect(lambda: _set_days(7))
+            refresh_btn.clicked.connect(_refresh)
+            reset_btn.clicked.connect(_reset)
+            close_btn.clicked.connect(dlg.close)
+            dlg._refresh_usage = _refresh
+            self.usage_dialog = dlg
+
+        self.usage_dialog._refresh_usage()
+        self.usage_dialog.show()
+        self.usage_dialog.raise_()
+        self.usage_dialog.activateWindow()
+            dlg._search_edit = search_edit
+            dlg._tag_combo = tag_combo
+            dlg._list = bm_list
+
+            def _selected_bm():
+                item = bm_list.currentItem()
+                return self.bookmark_store.get(item.data(Qt.UserRole)) if item else None
+
+            def _on_jump():
+                bm = _selected_bm()
+                if bm:
+                    self.jump_to_bookmark(bm)
+
+            def _on_unpin():
+                bm = _selected_bm()
+                if bm and self.bookmark_store.unpin(bm.id):
+                    self._refresh_bookmarks_drawer()
+                    for b in self.bubbles:
+                        b.update_bookmark_button()
+
+            search_edit.textChanged.connect(lambda _t: self._refresh_bookmarks_drawer())
+            tag_combo.currentIndexChanged.connect(lambda _i: self._refresh_bookmarks_drawer())
+            bm_list.itemDoubleClicked.connect(lambda _it: _on_jump())
+            jump_btn.clicked.connect(_on_jump)
+            unpin_btn.clicked.connect(_on_unpin)
+            close_btn.clicked.connect(dlg.close)
+            self.bookmarks_dialog = dlg
+
+        self._refresh_bookmarks_drawer()
+        self.bookmarks_dialog.show()
+        self.bookmarks_dialog.raise_()
+        self.bookmarks_dialog.activateWindow()
 
     def open_memory_dialog(self):
         if getattr(self, "memory_dialog", None) is None:
@@ -2941,6 +3174,28 @@ class JugnuWindow(QMainWindow):
         self.memory_dialog.show()
         self.memory_dialog.raise_()
         self.memory_dialog.activateWindow()
+
+    def _get_time_capsule_store(self) -> TimeCapsuleStore:
+        if getattr(self, "time_capsule_store", None) is None:
+            vault = getattr(self, "vault", None)
+            pw_provider = (lambda: vault.current_passphrase if vault and vault.is_vault_enabled() and not vault.is_locked else None) if vault else None
+            self.time_capsule_store = TimeCapsuleStore(vault_passphrase_provider=pw_provider)
+        return self.time_capsule_store
+
+    def open_time_capsule_dialog(self):
+        from time_capsule_dialog import TimeCapsuleDialog
+        store = self._get_time_capsule_store()
+        if getattr(self, "time_capsule_dialog", None) is None:
+            self.time_capsule_dialog = TimeCapsuleDialog(
+                self,
+                store,
+                chats_provider=lambda: getattr(self, "chats", []),
+            )
+        else:
+            self.time_capsule_dialog.refresh()
+        self.time_capsule_dialog.show()
+        self.time_capsule_dialog.raise_()
+        self.time_capsule_dialog.activateWindow()
 
     def open_extensions_dialog(self):
         if getattr(self, "extensions_dialog", None) is None:
@@ -3141,6 +3396,76 @@ class JugnuWindow(QMainWindow):
             parent=self.root
         )
 
+    def _build_voice_command_handlers(self):
+        """Return allowlisted safe local action handlers for voice commands."""
+
+        def _read_last_reply(_match):
+            chat = self.current_chat() if hasattr(self, "current_chat") else None
+            messages = chat.get("messages", []) if chat else []
+            for msg in reversed(messages):
+                if msg.get("role") == "assistant" and msg.get("content"):
+                    return self.read_aloud(msg["content"])
+            return None
+
+        def _switch_theme(match):
+            target = (match.argument or "").strip().lower()
+            if target == "dark" and getattr(self, "dark_mode", False):
+                return None
+            if target == "light" and not getattr(self, "dark_mode", True):
+                return None
+            if hasattr(self, "toggle_theme"):
+                return self.toggle_theme()
+            return None
+
+        def _toggle_voice(match):
+            target = (match.argument or "").strip().lower()
+            enabled = getattr(self, "voice_enabled", False)
+            if target == "on" and enabled:
+                return None
+            if target == "off" and not enabled:
+                return None
+            if hasattr(self, "toggle_voice"):
+                return self.toggle_voice()
+            return None
+
+        def _summarize(match):
+            extra = (match.argument or "").strip()
+            prompt = f"Please summarize: {extra}" if extra else "Please summarize our conversation so far."
+            if hasattr(self, "input_box"):
+                try:
+                    self.input_box.delete("1.0", tk.END)
+                    self.input_box.insert(tk.INSERT, prompt)
+                    self.input_box.focus_set()
+                except Exception:
+                    try:
+                        self.input_box.setPlainText(prompt)
+                        self.input_box.setFocus()
+                    except Exception:
+                        pass
+            if hasattr(self, "send_message"):
+                return self.send_message()
+            return prompt
+
+        return {
+            "new_chat": lambda _m: self.new_chat() if hasattr(self, "new_chat") else None,
+            "read_aloud": _read_last_reply,
+            "stop_speaking": lambda _m: self.tts.stop() if hasattr(self, "tts") and self.tts else None,
+            "switch_theme": _switch_theme,
+            "summarize": _summarize,
+            "clear_chat": lambda _m: self.clear_chat() if hasattr(self, "clear_chat") else None,
+            "toggle_voice": _toggle_voice,
+            "open_tasks": lambda _m: self.open_automation_dialog() if hasattr(self, "open_automation_dialog") else None,
+            "open_memory": lambda _m: self.open_memory_dialog() if hasattr(self, "open_memory_dialog") else None,
+            "open_help": lambda _m: self.open_shortcuts_help() if hasattr(self, "open_shortcuts_help") else None,
+        }
+
+    def execute_voice_command(self, match):
+        """Dispatch a parsed :class:`VoiceCommandMatch` safely on the UI thread."""
+        if not match or not getattr(match, "matched", False):
+            return False
+        _, executed, _ = self.voice_router.dispatch(match.raw_text)
+        return executed
+
     def poll_stt(self):
         while not self.stt.event_queue.empty():
             try:
@@ -3173,6 +3498,8 @@ class JugnuWindow(QMainWindow):
             elif event_type == "level":
                 rms, bars = data
                 self.waveform_hud.update_levels(rms, bars)
+            elif event_type == "command":
+                self.execute_voice_command(data)
             elif event_type == "result":
                 text = data
                 if text:
@@ -3242,6 +3569,7 @@ class JugnuWindow(QMainWindow):
         self.tools_btn.configure(text=self.t("tools_btn_on" if getattr(self, "tools_enabled", False) else "tools_btn_off"))
         self.attach_doc_btn.configure(text=self.attach_doc_button_text())
         self.attach_img_btn.configure(text=self.t("img_attach_btn"))
+        self.clip_btn.configure(text=self.t("clip_btn"))
         self.privacy_btn.configure(text=self.privacy_button_text())
         self.mic_btn.configure(text=self.mic_button_text())
         self.waveform_hud.set_texts(
@@ -5955,6 +6283,132 @@ class JugnuWindow(QMainWindow):
         win.do_clear = do_clear
         return win
 
+    def poll_clipboard(self):
+        try:
+            current = self.root.clipboard_get()
+            if isinstance(current, str) and current.strip() and current != self._last_clip_seen:
+                self._last_clip_seen = current
+                self.clipboard_history.add(current, source="system")
+        except Exception:
+            pass
+        try:
+            self.root.after(1500, self.poll_clipboard)
+        except Exception:
+            pass
+
+    def open_clipboard_dialog(self):
+        """Open Smart Clipboard History & Quick-Paste dialog."""
+        if getattr(self, "clip_win", None) and self.clip_win.winfo_exists():
+            self.clip_win.lift()
+            self.clip_win.focus_force()
+            return self.clip_win
+
+        c = self.colors
+        win = tk.Toplevel(self.root)
+        win.title(self.t("clip_title"))
+        win.configure(bg=c["bg"])
+        win.geometry("680x460")
+        win.transient(self.root)
+        self.clip_win = win
+
+        body = tk.Frame(win, bg=c["bg"], padx=14, pady=12)
+        body.pack(fill="both", expand=True)
+
+        tk.Label(body, text=self.t("clip_search_label"), bg=c["bg"], fg=c["muted"], font=("Segoe UI", 9, "bold")).pack(anchor="w")
+        srow = tk.Frame(body, bg=c["bg"])
+        srow.pack(fill="x", pady=(2, 8))
+        search_entry = tk.Entry(srow, bg=c["entry"], fg=c["text"], insertbackground=c["text"], relief="flat", font=("Segoe UI", 10))
+        search_entry.pack(side="left", fill="x", expand=True, ipady=4, padx=(0, 8))
+        regex_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(
+            srow, text=self.t("clip_regex_label"), variable=regex_var,
+            bg=c["bg"], fg=c["text"], selectcolor=c["panel"],
+            activebackground=c["bg"], command=lambda: refresh_list(),
+        ).pack(side="right")
+
+        lb = tk.Listbox(body, bg=c["panel"], fg=c["text"], relief="flat",
+                        font=("Consolas", 9), selectbackground=c["accent"], selectforeground="white")
+        lb.pack(fill="both", expand=True, pady=(0, 10))
+
+        item_ids = []
+
+        def refresh_list():
+            lb.delete(0, "end")
+            item_ids.clear()
+            try:
+                items = self.clipboard_history.list_items(
+                    query=search_entry.get().strip() or None,
+                    use_regex=bool(regex_var.get()),
+                )
+            except ValueError:
+                items = []
+            for it in items:
+                pin = "📌 " if it.pinned else ""
+                prev = it.text.replace("\n", " ")[:85]
+                lb.insert("end", f"{pin}{prev}")
+                item_ids.append(it.id)
+
+        search_entry.bind("<KeyRelease>", lambda _e: refresh_list())
+
+        def selected_id():
+            sel = lb.curselection()
+            if sel and sel[0] < len(item_ids):
+                return item_ids[sel[0]]
+            return item_ids[0] if len(item_ids) == 1 else None
+
+        def do_insert():
+            cid = selected_id()
+            item = self.clipboard_history.get_item(cid) if cid else None
+            if not item:
+                return None
+            current = self.input_box.get("1.0", "end-1c")
+            prefix = " " if current and not current.endswith((" ", "\n")) else ""
+            self.input_box.insert(tk.INSERT, prefix + item.text)
+            self.input_box.focus_set()
+            if win.winfo_exists():
+                win.destroy()
+            return item.text
+
+        def do_pin():
+            cid = selected_id()
+            if cid:
+                self.clipboard_history.toggle_pin(cid)
+                refresh_list()
+
+        def do_delete():
+            cid = selected_id()
+            if cid:
+                self.clipboard_history.delete(cid)
+                refresh_list()
+
+        def do_capture():
+            try:
+                txt = self.root.clipboard_get()
+            except Exception:
+                txt = ""
+            if txt and txt.strip():
+                self.clipboard_history.add(txt, source="capture")
+                refresh_list()
+
+        btns = tk.Frame(body, bg=c["bg"])
+        btns.pack(fill="x")
+        Button(btns, text=self.t("clip_insert_btn"), command=do_insert, bg=c["accent"], fg="white", relief="flat", font=("Segoe UI", 9, "bold"), padx=12, pady=6).pack(side="left", padx=(0, 6))
+        Button(btns, text=self.t("clip_pin_btn"), command=do_pin, bg=c["sidebar"], fg=c["text"], relief="flat", font=("Segoe UI", 9), padx=10, pady=6).pack(side="left", padx=(0, 6))
+        Button(btns, text=self.t("clip_capture_btn"), command=do_capture, bg=c["sidebar"], fg=c["text"], relief="flat", font=("Segoe UI", 9), padx=10, pady=6).pack(side="left", padx=(0, 6))
+        Button(btns, text=self.t("clip_delete_btn"), command=do_delete, bg=c["sidebar"], fg=c["danger"], relief="flat", font=("Segoe UI", 9), padx=10, pady=6).pack(side="right")
+
+        refresh_list()
+        win.search_entry = search_entry
+        win.regex_var = regex_var
+        win.listbox = lb
+        win.item_ids = item_ids
+        win.refresh_list = refresh_list
+        win.do_insert = do_insert
+        win.do_pin = do_pin
+        win.do_delete = do_delete
+        win.do_capture = do_capture
+        return win
+
     def attach_doc_button_text(self):
         base = self.t("doc_attach_btn")
         doc = getattr(self, "attached_doc", None)
@@ -6062,6 +6516,132 @@ class JugnuWindow(QMainWindow):
         win.do_clear = do_clear
         return win
 
+    def poll_clipboard(self):
+        try:
+            current = self.root.clipboard_get()
+            if isinstance(current, str) and current.strip() and current != self._last_clip_seen:
+                self._last_clip_seen = current
+                self.clipboard_history.add(current, source="system")
+        except Exception:
+            pass
+        try:
+            self.root.after(1500, self.poll_clipboard)
+        except Exception:
+            pass
+
+    def open_clipboard_dialog(self):
+        """Open Smart Clipboard History & Quick-Paste dialog."""
+        if getattr(self, "clip_win", None) and self.clip_win.winfo_exists():
+            self.clip_win.lift()
+            self.clip_win.focus_force()
+            return self.clip_win
+
+        c = self.colors
+        win = tk.Toplevel(self.root)
+        win.title(self.t("clip_title"))
+        win.configure(bg=c["bg"])
+        win.geometry("680x460")
+        win.transient(self.root)
+        self.clip_win = win
+
+        body = tk.Frame(win, bg=c["bg"], padx=14, pady=12)
+        body.pack(fill="both", expand=True)
+
+        tk.Label(body, text=self.t("clip_search_label"), bg=c["bg"], fg=c["muted"], font=("Segoe UI", 9, "bold")).pack(anchor="w")
+        srow = tk.Frame(body, bg=c["bg"])
+        srow.pack(fill="x", pady=(2, 8))
+        search_entry = tk.Entry(srow, bg=c["entry"], fg=c["text"], insertbackground=c["text"], relief="flat", font=("Segoe UI", 10))
+        search_entry.pack(side="left", fill="x", expand=True, ipady=4, padx=(0, 8))
+        regex_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(
+            srow, text=self.t("clip_regex_label"), variable=regex_var,
+            bg=c["bg"], fg=c["text"], selectcolor=c["panel"],
+            activebackground=c["bg"], command=lambda: refresh_list(),
+        ).pack(side="right")
+
+        lb = tk.Listbox(body, bg=c["panel"], fg=c["text"], relief="flat",
+                        font=("Consolas", 9), selectbackground=c["accent"], selectforeground="white")
+        lb.pack(fill="both", expand=True, pady=(0, 10))
+
+        item_ids = []
+
+        def refresh_list():
+            lb.delete(0, "end")
+            item_ids.clear()
+            try:
+                items = self.clipboard_history.list_items(
+                    query=search_entry.get().strip() or None,
+                    use_regex=bool(regex_var.get()),
+                )
+            except ValueError:
+                items = []
+            for it in items:
+                pin = "📌 " if it.pinned else ""
+                prev = it.text.replace("\n", " ")[:85]
+                lb.insert("end", f"{pin}{prev}")
+                item_ids.append(it.id)
+
+        search_entry.bind("<KeyRelease>", lambda _e: refresh_list())
+
+        def selected_id():
+            sel = lb.curselection()
+            if sel and sel[0] < len(item_ids):
+                return item_ids[sel[0]]
+            return item_ids[0] if len(item_ids) == 1 else None
+
+        def do_insert():
+            cid = selected_id()
+            item = self.clipboard_history.get_item(cid) if cid else None
+            if not item:
+                return None
+            current = self.input_box.get("1.0", "end-1c")
+            prefix = " " if current and not current.endswith((" ", "\n")) else ""
+            self.input_box.insert(tk.INSERT, prefix + item.text)
+            self.input_box.focus_set()
+            if win.winfo_exists():
+                win.destroy()
+            return item.text
+
+        def do_pin():
+            cid = selected_id()
+            if cid:
+                self.clipboard_history.toggle_pin(cid)
+                refresh_list()
+
+        def do_delete():
+            cid = selected_id()
+            if cid:
+                self.clipboard_history.delete(cid)
+                refresh_list()
+
+        def do_capture():
+            try:
+                txt = self.root.clipboard_get()
+            except Exception:
+                txt = ""
+            if txt and txt.strip():
+                self.clipboard_history.add(txt, source="capture")
+                refresh_list()
+
+        btns = tk.Frame(body, bg=c["bg"])
+        btns.pack(fill="x")
+        Button(btns, text=self.t("clip_insert_btn"), command=do_insert, bg=c["accent"], fg="white", relief="flat", font=("Segoe UI", 9, "bold"), padx=12, pady=6).pack(side="left", padx=(0, 6))
+        Button(btns, text=self.t("clip_pin_btn"), command=do_pin, bg=c["sidebar"], fg=c["text"], relief="flat", font=("Segoe UI", 9), padx=10, pady=6).pack(side="left", padx=(0, 6))
+        Button(btns, text=self.t("clip_capture_btn"), command=do_capture, bg=c["sidebar"], fg=c["text"], relief="flat", font=("Segoe UI", 9), padx=10, pady=6).pack(side="left", padx=(0, 6))
+        Button(btns, text=self.t("clip_delete_btn"), command=do_delete, bg=c["sidebar"], fg=c["danger"], relief="flat", font=("Segoe UI", 9), padx=10, pady=6).pack(side="right")
+
+        refresh_list()
+        win.search_entry = search_entry
+        win.regex_var = regex_var
+        win.listbox = lb
+        win.item_ids = item_ids
+        win.refresh_list = refresh_list
+        win.do_insert = do_insert
+        win.do_pin = do_pin
+        win.do_delete = do_delete
+        win.do_capture = do_capture
+        return win
+
     def clear_chat(self):
         chat = self.current_chat()
         if not chat or not chat.get("messages"):
@@ -6127,11 +6707,12 @@ class JugnuWindow(QMainWindow):
         nodes = tree.get_active_path()
         if not nodes:
             self.show_welcome()
-        for node in nodes:
+        for idx, node in enumerate(nodes):
             siblings_info = tree.get_siblings(node.id)
             metrics = getattr(node, "metrics", None)
             self.add_bubble(node.role, node.content, timestamp=node.timestamp,
-                            metrics=metrics, node_id=node.id, siblings_info=siblings_info)
+                            metrics=metrics, node_id=node.id, siblings_info=siblings_info,
+                            message_index=idx)
         self.scroll_to_bottom()
 
     def get_chat_tree(self, chat):
@@ -6174,10 +6755,12 @@ class JugnuWindow(QMainWindow):
             layout.addWidget(widget, 0, Qt.AlignHCenter)
         self.messages_layout.insertWidget(self.messages_layout.count() - 1, welcome)
 
-    def add_bubble(self, role, text, timestamp=None, metrics=None, node_id=None, siblings_info=(0, 1, [])):
+    def add_bubble(self, role, text, timestamp=None, metrics=None, node_id=None, siblings_info=(0, 1, []), message_index=None):
         if not self.bubbles and self.messages_layout.count() > 1:
             self.clear_messages()  # the first message replaces the welcome splash
-        bubble = Bubble(self, role, text, timestamp, metrics=metrics, node_id=node_id, siblings_info=siblings_info)
+        if message_index is None:
+            message_index = len(self.bubbles)
+        bubble = Bubble(self, role, text, timestamp, metrics=metrics, node_id=node_id, siblings_info=siblings_info, message_index=message_index)
         bubble.fit(max_bubble_width(self.scroll.viewport().width()))
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
@@ -6241,6 +6824,95 @@ class JugnuWindow(QMainWindow):
 
     def pick_image_attachments(self):
         try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.root.update()
+            if getattr(self, "clipboard_history", None):
+                self._last_clip_seen = text
+                self.clipboard_history.add(text, source="copy")
+            success_fg = "#10B981" if self.dark_mode else "#059669"
+            button.configure(text="✓ Copied!", fg=success_fg)
+            def revert():
+                try:
+                    button.configure(text="⧉ Copy", fg=self.colors["muted"], bg=button.master["bg"])
+                except tk.TclError:
+                    pass
+            self.root.after(1500, revert)
+        except Exception:
+            pass
+
+    # ---------- Markdown in assistant bubbles ----------
+    def markdown_fonts(self):
+        """Fonts for the Markdown styles. Built once and kept, because Tk drops unreferenced fonts."""
+        fonts = getattr(self, "_markdown_fonts", None)
+        if fonts is None:
+            family, size = self.bubble_font.cget("family"), self.bubble_font.cget("size")
+            installed = set(tkfont.families(self.root))
+            mono = next((name for name in ("Consolas", "Cascadia Mono", "Menlo", "DejaVu Sans Mono",
+                                           "Courier New") if name in installed),
+                        tkfont.nametofont("TkFixedFont", root=self.root).actual("family"))
+
+            def make(**options):
+                return tkfont.Font(root=self.root, **options)
+
+            fonts = self._markdown_fonts = {
+                "bold": make(family=family, size=size, weight="bold"),
+                "italic": make(family=family, size=size, slant="italic"),
+                "bolditalic": make(family=family, size=size, weight="bold", slant="italic"),
+                "h1": make(family=family, size=size + 4, weight="bold"),
+                "h2": make(family=family, size=size + 2, weight="bold"),
+                "h3": make(family=family, size=size + 1, weight="bold"),
+                "mono": make(family=mono, size=size),
+                "codehead": make(family=family, size=size - 1, weight="bold"),
+            }
+        return fonts
+
+    def configure_markdown_tags(self, txt):
+        """Give a bubble's tk.Text the look of each Markdown style, in the current theme."""
+        c, f = self.colors, self.markdown_fonts()
+        # Tags created later win over earlier ones, so inline code and code blocks come last.
+        txt.tag_configure("bold", font=f["bold"])
+        txt.tag_configure("italic", font=f["italic"])
+        txt.tag_configure("bolditalic", font=f["bolditalic"])
+        txt.tag_configure("strike", overstrike=True)
+        txt.tag_configure("h1", font=f["h1"], foreground=c["accent"], spacing1=4, spacing3=2)
+        txt.tag_configure("h2", font=f["h2"], foreground=c["accent"], spacing1=4, spacing3=2)
+        txt.tag_configure("h3", font=f["h3"], foreground=c["accent"], spacing1=2, spacing3=1)
+        txt.tag_configure("quote", foreground=c["muted"], lmargin1=4, lmargin2=16)
+        for level in range(5):
+            indent = 4 + level * 18
+            txt.tag_configure("li%d" % level, lmargin1=indent, lmargin2=indent + 14)
+        txt.tag_configure("rule", foreground=c["border"])
+        txt.tag_configure("link", foreground=c["accent"], underline=True)
+        txt.tag_configure("linkurl", foreground=c["muted"])
+        txt.tag_configure("icode", font=f["mono"], background=c["inline_code"])
+        txt.tag_configure("codehead", background=c["code"], foreground=c["muted"], font=f["codehead"],
+                          lmargin1=10, lmargin2=10, spacing1=2)
+        txt.tag_configure("code", background=c["code"], foreground=c["text"], font=f["mono"],
+                          lmargin1=10, lmargin2=10, rmargin=10, wrap="char")
+
+    def make_code_copy_button(self, txt, code):
+        """The Copy button shown at the top of a code block; it copies exactly that code."""
+        c = self.colors
+        button = tk.Button(txt, text=self.t("code_copy_btn"), font=("Segoe UI", 8, "bold"),
+                           relief="flat", bd=0, highlightthickness=0, bg=c["code"], fg=c["muted"],
+                           activebackground=c["border"], activeforeground=c["accent"],
+                           cursor="hand2", padx=6, pady=1)
+        button.configure(command=lambda: self.copy_code(code, button))
+        button.bind("<Enter>", lambda _e: button.configure(fg=c["accent"]))
+        button.bind("<Leave>", lambda _e: button.configure(fg=c["muted"]))
+        return button
+
+    def copy_code(self, code, button):
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(code)
+            self.root.update()
+            if getattr(self, "clipboard_history", None):
+                self._last_clip_seen = code
+                self.clipboard_history.add(code, source="code_copy")
+            button.configure(text=self.t("code_copied_btn"),
+                             fg="#10B981" if self.dark_mode else "#059669")
             from multimodal import validate_image_path, process_and_encode_image
         except ImportError:
             return
