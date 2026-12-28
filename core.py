@@ -248,10 +248,6 @@ def build_messages(system_prompt, history, limit=HISTORY_LIMIT):
         if isinstance(imgs, list) and imgs:
             entry["images"] = [str(img) for img in imgs if img]
         messages.append(entry)
-        item = {"role": m["role"], "content": m["content"]}
-        if m.get("images"):
-            item["images"] = m["images"]
-        messages.append(item)
     return messages
 
 
@@ -389,9 +385,6 @@ def stream_chat(messages, *, model=None, timeout=120, keep_alive=None, options=N
       {"error": str, "detail": str, "done": True}
     """
     payload = {"model": model or MODEL, "messages": messages, "stream": True}
-def stream_chat(messages, *, timeout=180, keep_alive=None, options=None):
-    """Send `messages` to Ollama with stream=True and return the streaming response object."""
-    payload = {"model": MODEL, "messages": messages, "stream": True}
     if keep_alive is not None:
         payload["keep_alive"] = keep_alive
     if options is not None:
@@ -486,4 +479,3 @@ def detect_vision_models(timeout: int = 3) -> list[str]:
     if not info.get("reachable"):
         return []
     return [m["name"] for m in info.get("models", []) if is_vision_model(m.get("name", ""))]
-    return requests.post(OLLAMA_URL, json=payload, stream=True, timeout=timeout)
