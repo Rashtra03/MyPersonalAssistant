@@ -14,6 +14,11 @@ LANGUAGES = ["en", "hinglish"]
 
 STRINGS = {
     "en": {
+        "message_stats_label": "{words} · {minutes}",
+        "message_stats_word": "{count} word",
+        "message_stats_words": "{count} words",
+        "message_stats_minute": "{count} min read",
+        "message_stats_minutes": "{count} min read",
         "language_name": "English",
         "language_btn": "🌐  Language: {name}",
         # Sidebar and header
@@ -570,6 +575,11 @@ STRINGS = {
                                  "Never answer in Hindi or Hinglish. "),
     },
     "hinglish": {
+        "message_stats_label": "{words} · {minutes}",
+        "message_stats_word": "{count} word",
+        "message_stats_words": "{count} words",
+        "message_stats_minute": "{count} min padhne ka samay",
+        "message_stats_minutes": "{count} min padhne ka samay",
         "language_name": "Hinglish",
         "language_btn": "🌐  Bhasha: {name}",
         # Sidebar and header
