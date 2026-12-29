@@ -53,6 +53,7 @@ from models import (
 from extensions import get_extension_manager
 from personas import get_persona, list_personas
 from rag_engine import get_knowledge_base
+from model_router import ModelRouter, TASKS as ROUTER_TASKS
 from bookmarks import BookmarkStore
 from eval_suite import (
     DEFAULT_EVAL_CASES,
@@ -326,6 +327,7 @@ def show_help():
     print("22. /chats               - List saved conversations")
     print("23. /tags                - List all conversation tags")
     print("24. /tag <add|remove|list> - Manage tags on the active chat")
+    print("25. /route [on|off|set|test|rules|log] - Configure task-based model routing")
     print("25. /usage [today|week|budget|reset] - Local token & compute budget tracker")
     print("25. /bookmarks [pin|unpin|tags] - Manage pinned & topic-tagged answers")
     print("25. /eval [run|init|compare] - Run LLM response quality & regression evals")
@@ -418,6 +420,11 @@ def use_prompt_template(manager: PromptLibraryManager, identifier: str, guard: P
     print("\nAssistant:", answer)
 
 
+def handle_route_command(args_str: str = "", *, router=None):
+    """Execute a CLI ``/route`` subcommand and return formatted output."""
+    mr = router or ModelRouter()
+    tokens = (args_str or "").strip().split()
+    subcmd = tokens[0].lower() if tokens else "rules"
 def handle_usage_command(args_str: str = "", *, tracker=None):
     """Execute a CLI ``/usage`` subcommand and return the formatted summary."""
     ut = tracker or UsageTracker()
@@ -456,6 +463,47 @@ def handle_eval_command(
     if subcmd in ("help", "-h", "--help"):
         return (
             "Usage:\n"
+            "  /route [rules|status]            - Show routing status & task rules\n"
+            "  /route on|off                    - Enable or disable auto-routing\n"
+            "  /route set <task> <m1,m2> [fb1]  - Set preferred/fallback models for a task\n"
+            "  /route test <prompt>             - Preview which model would be selected\n"
+            "  /route log                       - Show recent routing decisions"
+        )
+
+    if subcmd in ("on", "enable"):
+        mr.set_enabled(True)
+        return "Model auto-routing enabled."
+
+    if subcmd in ("off", "disable"):
+        mr.set_enabled(False)
+        return "Model auto-routing disabled."
+
+    if subcmd == "set":
+        if len(tokens) < 3:
+            return f"Usage: /route set <{'|'.join(ROUTER_TASKS)}> <model1,model2> [fallback1,fallback2]"
+        task = tokens[1].lower()
+        pref = [m.strip() for m in tokens[2].split(",") if m.strip()]
+        fb = [m.strip() for m in tokens[3].split(",") if m.strip()] if len(tokens) >= 4 else None
+        try:
+            rule = mr.set_rule(task, pref, fallback_models=fb)
+            return f"Updated route for '{rule.task}': preferred={rule.preferred_models}, fallback={rule.fallback_models}"
+        except ValueError as exc:
+            return f"Route error: {exc}"
+
+    if subcmd == "test":
+        prompt = (args_str or "").strip()[len(tokens[0]):].strip()
+        if not prompt:
+            return "Usage: /route test <prompt>"
+        dec = mr.select_model(prompt)
+        return f"{dec.badge}\nReason: {dec.reason}"
+
+    if subcmd == "log":
+        history = mr.recent_decisions(limit=10)
+        if not history:
+            return "No routing decisions recorded yet."
+        return "\n".join(f"  - {d.badge} ({d.latency_ms:.1f} ms) — {d.reason}" for d in history)
+
+    return mr.format_rules()
             "  /usage [today|daily]      - Show today's usage & soft-limit alerts\n"
             "  /usage week|weekly        - Show 7-day rolling usage summary\n"
             "  /usage budget [tok] [prm] [sec] - View or update daily soft limits\n"
@@ -1401,6 +1449,10 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
         elif command in ["/stats", "/analytics", "/metrics"]:
             print(f"\nAssistant: {session_analytics.summary()}")
 
+        # Multi-model task-based router
+        elif command == "/route" or command.startswith("/route "):
+            route_args = user_input[6:].strip()
+            print("\n" + handle_route_command(route_args))
         # Daily/weekly token & inference-time budget tracker
         elif command == "/usage" or command.startswith("/usage "):
             usage_args = user_input[6:].strip()
