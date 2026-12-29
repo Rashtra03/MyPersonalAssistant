@@ -13,6 +13,7 @@ from core import (
     ERROR_CONNECTION,
     ERROR_INVALID,
     ERROR_TIMEOUT,
+    MODEL as CORE_MODEL,
     build_messages,
     calculate,
     chat,
@@ -124,41 +125,19 @@ def get_date():
 
 # ---------------- AI CHAT ----------------
 
-def ask_ai(user_message, doc_context=None, workspace=None, model_override=None, kb_context=None, history_messages=None, memory_context=None):
-def ask_ai(user_message, doc_context=None):
-    sys_prompt = f"{SYSTEM_PROMPT}\n\n{doc_context}" if doc_context else SYSTEM_PROMPT
-    result = chat(build_messages(sys_prompt, [{"role": "user", "content": user_message}]))
-def ask_ai(user_message, doc_context=None, workspace=None, model_override=None):
-    sys_prompt = SYSTEM_PROMPT
-    if workspace is not None:
-        ws_notes = workspace.format_context_notes()
-        if ws_notes:
-            sys_prompt = f"{sys_prompt}\n\n{ws_notes}"
-    if memory_context:
-        sys_prompt = f"{sys_prompt}\n\n{memory_context}"
-    if kb_context:
-        sys_prompt = f"{sys_prompt}\n\n{kb_context}"
-    if doc_context:
-        sys_prompt = f"{sys_prompt}\n\n{doc_context}"
-
-    convo = history_messages if history_messages else [{"role": "user", "content": user_message}]
-    messages = build_messages(sys_prompt, convo)
-    messages = build_messages(sys_prompt, [{"role": "user", "content": user_message}])
-    if workspace is not None:
-        kwargs = {"options": {"temperature": workspace.temperature, "num_ctx": workspace.num_ctx}}
-        if workspace.default_model:
-            kwargs["model"] = workspace.default_model
-    model_name = (model_override or "").strip() or (workspace.default_model if workspace is not None else "")
-    if workspace is not None or model_name:
-        kwargs = {}
-        if workspace is not None:
-            kwargs["options"] = {"temperature": workspace.temperature, "num_ctx": workspace.num_ctx}
-        if model_name:
-            kwargs["model"] = model_name
-        result = chat(messages, **kwargs)
-    else:
-        result = chat(messages)
-def ask_ai(user_message, persona=None, model=None, attachments=None, images=None):
+def ask_ai(
+    user_message,
+    persona=None,
+    model=None,
+    attachments=None,
+    images=None,
+    doc_context=None,
+    workspace=None,
+    model_override=None,
+    kb_context=None,
+    history_messages=None,
+    memory_context=None,
+):
     encoded_images = []
     if images:
         try:
@@ -169,7 +148,7 @@ def ask_ai(user_message, persona=None, model=None, attachments=None, images=None
                     encoded_images.append(b64)
                 else:
                     encoded_images.append(img)
-            active_model = model or getattr(core, "MODEL", "llama3.2")
+            active_model = model_override or model or CORE_MODEL
             advisory = check_vision_compatibility(active_model, has_images=True)
             if advisory:
                 return advisory
@@ -179,30 +158,50 @@ def ask_ai(user_message, persona=None, model=None, attachments=None, images=None
     if isinstance(persona, str):
         persona = get_persona(persona)
     system_prompt = (persona.system_prompt + "\n\n") if persona and getattr(persona, "system_prompt", None) else SYSTEM_PROMPT
-    try:
-        from memory import get_memory_store, extract_facts
-        mem_ctx = get_memory_store().build_memory_context()
-        if mem_ctx:
-            system_prompt = f"{system_prompt}\n\n{mem_ctx}\n\n"
-        for ef in extract_facts(user_message):
-            get_memory_store().add_fact(category=ef["category"], key=ef["key"], value=ef["value"])
-    except Exception:
-        pass
-    options = {"temperature": persona.temperature} if persona and hasattr(persona, "temperature") else None
+    if workspace is not None:
+        ws_notes = workspace.format_context_notes()
+        if ws_notes:
+            system_prompt = f"{system_prompt}\n\n{ws_notes}"
+    if memory_context:
+        system_prompt = f"{system_prompt}\n\n{memory_context}"
+    if kb_context:
+        system_prompt = f"{system_prompt}\n\n{kb_context}"
+    if doc_context:
+        system_prompt = f"{system_prompt}\n\n{doc_context}"
+
+    options = None
+    if persona is not None and hasattr(persona, "temperature"):
+        options = {"temperature": persona.temperature}
+    elif workspace is not None:
+        options = {"temperature": workspace.temperature, "num_ctx": workspace.num_ctx}
+
     prompt_text = (
         assemble_prompt_with_attachments(user_message, attachments)
         if attachments
         else user_message
     )
-    user_msg_dict = {"role": "user", "content": prompt_text}
-    if encoded_images:
-        user_msg_dict["images"] = encoded_images
+    if history_messages:
+        convo = list(history_messages)
+        if encoded_images and convo and convo[-1].get("role") == "user":
+            last_msg = dict(convo[-1])
+            last_msg["images"] = encoded_images
+            convo[-1] = last_msg
+    else:
+        user_msg_dict = {"role": "user", "content": prompt_text}
+        if encoded_images:
+            user_msg_dict["images"] = encoded_images
+        convo = [user_msg_dict]
 
-    result = chat(
-        build_messages(system_prompt, [user_msg_dict]),
-        model=model,
-        options=options,
+    chosen_model = (model_override or model or "").strip() or (
+        workspace.default_model if workspace is not None and getattr(workspace, "default_model", None) else None
     )
+    chat_kwargs = {}
+    if chosen_model:
+        chat_kwargs["model"] = chosen_model
+    if options is not None:
+        chat_kwargs["options"] = options
+
+    result = chat(build_messages(system_prompt, convo), **chat_kwargs)
 
     if result.ok:
         if result.metrics:
@@ -379,7 +378,7 @@ def list_prompts(manager: PromptLibraryManager, query: str = ""):
             print(f"      {tpl.description}")
 
 
-def use_prompt_template(manager: PromptLibraryManager, identifier: str):
+def use_prompt_template(manager: PromptLibraryManager, identifier: str, guard: PIIGuard = None):
     """Interactively fill template variables and submit rendered prompt to Ollama."""
     if not identifier.strip():
         print("\nAssistant: Usage: /use <template_name>")
@@ -701,6 +700,23 @@ def handle_eval_command(
 
 # ---------------- MAIN ASSISTANT ----------------
 
+def run_assistant(
+    model=None,
+    persona_name="default",
+    initial_files=None,
+    prompt_manager: PromptLibraryManager = None,
+    pii_guard: PIIGuard = None,
+    snippet_manager: SnippetShelfManager = None,
+    workspace_manager: WorkspaceManager = None,
+    macro_manager: MacroManager = None,
+    rag_engine: RAGEngine = None,
+    chat_tree: ChatTree = None,
+    workspace_root: str = None,
+    memory_store: MemoryStore = None,
+):
+    active_persona = get_persona(persona_name)
+    active_model = resolve_active_model(model or DEFAULT_MODEL)
+    active_attachments: list[AttachedDocument] = []
 def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGuard = None,
                   snippet_manager: SnippetShelfManager = None,
                   workspace_manager: WorkspaceManager = None,
@@ -728,17 +744,6 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
     last_answer = ""
     attached_doc = None
     pending_image = None
-def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGuard = None):
-    greet()
-    manager = prompt_manager or PromptLibraryManager()
-    guard = pii_guard or PIIGuard()
-def run_assistant(prompt_manager: PromptLibraryManager = None):
-    greet()
-    manager = prompt_manager or PromptLibraryManager()
-def run_assistant(model=None, persona_name="default", initial_files=None):
-    active_persona = get_persona(persona_name)
-    active_model = resolve_active_model(model or DEFAULT_MODEL)
-    active_attachments: list[AttachedDocument] = []
     if initial_files:
         for file_path in initial_files:
             try:
@@ -823,7 +828,6 @@ def run_assistant(model=None, persona_name="default", initial_files=None):
             else:
                 snip = shelf.pin_from_message(raw_content)
                 print(f"\n[Snippet Shelf] Saved snippet: {snip.title} [{snip.language}]")
-            use_prompt_template(manager, user_input[4:].strip())
         # Personas list
         elif command in ["personas", "/personas"]:
             print("\nAvailable Personas:")
@@ -1578,7 +1582,6 @@ def run_assistant(model=None, persona_name="default", initial_files=None):
             mem_ctx = mem_store.format_context(protected)
             ctx = attached_doc.format_context(query=protected) if attached_doc else None
             kb_ctx = kb.format_context(protected) if (kb_enabled and kb.chunks) else None
-            answer = ask_ai(protected, doc_context=ctx)
             active_ws = ws_manager.get_active_profile()
             vision_override = None
             if img_list:
@@ -1607,6 +1610,10 @@ def run_assistant(model=None, persona_name="default", initial_files=None):
             else:
                 answer = ask_ai(
                     protected,
+                    persona=active_persona,
+                    model=model,
+                    attachments=active_attachments or None,
+                    images=img_list,
                     doc_context=ctx,
                     workspace=active_ws,
                     model_override=vision_override,
@@ -1615,29 +1622,10 @@ def run_assistant(model=None, persona_name="default", initial_files=None):
                     memory_context=mem_ctx,
                 )
             pending_image = None
+            active_attachments.clear()
             tree.append_message("assistant", answer)
             last_answer = answer
             print("\nAssistant:", answer)
-            print(f"\nAssistant: Thinking ({active_model})...", flush=True)
-            system_prompt = (active_persona.system_prompt + "\n\n") if active_persona and getattr(active_persona, "system_prompt", None) else SYSTEM_PROMPT
-            options = {"temperature": active_persona.temperature} if active_persona and hasattr(active_persona, "temperature") else None
-            user_content = assemble_prompt_with_attachments(user_input, active_attachments) if active_attachments else user_input
-            result = chat(build_messages(system_prompt, [{"role": "user", "content": user_content}]), model=active_model, options=options)
-            if result.ok:
-                if result.metrics:
-                    session_analytics.record(result.metrics)
-                print("\nAssistant:", result.answer)
-                if result.metrics and result.metrics.tps > 0:
-                    print(f"[{result.metrics.short_badge}]")
-            elif result.error == ERROR_CONNECTION:
-                print("I cannot connect to Ollama. Please make sure Ollama is running.")
-            elif result.error == ERROR_TIMEOUT:
-                print("The AI is taking too long to respond. Please try again.")
-            elif result.error == ERROR_INVALID:
-                print("An error occurred: Ollama returned an invalid response.")
-            else:
-                print(f"An error occurred: {result.detail}")
-            active_attachments.clear()
 
 
 # ---------------- START ----------------

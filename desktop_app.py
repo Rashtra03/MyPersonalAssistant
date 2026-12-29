@@ -7240,6 +7240,7 @@ class JugnuWindow(QMainWindow):
         measure_text = text if segments is None else self.measure_text(segments)
         calc_cols = self.compute_bubble_cols(measure_text, canvas_w)
 
+        txt = tk.Text(bubble, font=self.bubble_font, wrap="word", width=calc_cols,
         txt = tk.Text(bubble, font=self.bubble_font, wrap="word", width=18,
                       relief="flat", bd=0, highlightthickness=0,
                       bg=bubble["bg"], fg=c["text"],
