@@ -3119,63 +3119,6 @@ class JugnuWindow(QMainWindow):
         self.router_dialog.show()
         self.router_dialog.raise_()
         self.router_dialog.activateWindow()
-            state = {"days": 1}
-
-            def _refresh():
-                summary_box.setPlainText(self.usage_tracker.format_summary(days=state["days"]))
-
-            def _set_days(n):
-                state["days"] = n
-                _refresh()
-
-            def _reset():
-                self.usage_tracker.clear()
-                _refresh()
-
-            today_btn.clicked.connect(lambda: _set_days(1))
-            week_btn.clicked.connect(lambda: _set_days(7))
-            refresh_btn.clicked.connect(_refresh)
-            reset_btn.clicked.connect(_reset)
-            close_btn.clicked.connect(dlg.close)
-            dlg._refresh_usage = _refresh
-            self.usage_dialog = dlg
-
-        self.usage_dialog._refresh_usage()
-        self.usage_dialog.show()
-        self.usage_dialog.raise_()
-        self.usage_dialog.activateWindow()
-            dlg._search_edit = search_edit
-            dlg._tag_combo = tag_combo
-            dlg._list = bm_list
-
-            def _selected_bm():
-                item = bm_list.currentItem()
-                return self.bookmark_store.get(item.data(Qt.UserRole)) if item else None
-
-            def _on_jump():
-                bm = _selected_bm()
-                if bm:
-                    self.jump_to_bookmark(bm)
-
-            def _on_unpin():
-                bm = _selected_bm()
-                if bm and self.bookmark_store.unpin(bm.id):
-                    self._refresh_bookmarks_drawer()
-                    for b in self.bubbles:
-                        b.update_bookmark_button()
-
-            search_edit.textChanged.connect(lambda _t: self._refresh_bookmarks_drawer())
-            tag_combo.currentIndexChanged.connect(lambda _i: self._refresh_bookmarks_drawer())
-            bm_list.itemDoubleClicked.connect(lambda _it: _on_jump())
-            jump_btn.clicked.connect(_on_jump)
-            unpin_btn.clicked.connect(_on_unpin)
-            close_btn.clicked.connect(dlg.close)
-            self.bookmarks_dialog = dlg
-
-        self._refresh_bookmarks_drawer()
-        self.bookmarks_dialog.show()
-        self.bookmarks_dialog.raise_()
-        self.bookmarks_dialog.activateWindow()
 
     def open_memory_dialog(self):
         if getattr(self, "memory_dialog", None) is None:
@@ -7241,7 +7184,6 @@ class JugnuWindow(QMainWindow):
         calc_cols = self.compute_bubble_cols(measure_text, canvas_w)
 
         txt = tk.Text(bubble, font=self.bubble_font, wrap="word", width=calc_cols,
-        txt = tk.Text(bubble, font=self.bubble_font, wrap="word", width=18,
                       relief="flat", bd=0, highlightthickness=0,
                       bg=bubble["bg"], fg=c["text"],
                       selectbackground=c["accent"], selectforeground="white",

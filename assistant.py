@@ -455,9 +455,6 @@ def handle_eval_command(
         return f"Bookmark argument error: {exc}"
 
     subcmd = tokens[0].lower() if tokens else "list"
-        return f"Eval argument error: {exc}"
-
-    subcmd = tokens[0].lower() if tokens else "run"
     rest = tokens[1:] if tokens else []
 
     if subcmd in ("help", "-h", "--help"):
@@ -504,11 +501,6 @@ def handle_eval_command(
         return "\n".join(f"  - {d.badge} ({d.latency_ms:.1f} ms) — {d.reason}" for d in history)
 
     return mr.format_rules()
-            "  /usage [today|daily]      - Show today's usage & soft-limit alerts\n"
-            "  /usage week|weekly        - Show 7-day rolling usage summary\n"
-            "  /usage budget [tok] [prm] [sec] - View or update daily soft limits\n"
-            "  /usage reset              - Clear recorded usage metrics"
-        )
 
     if subcmd in ("week", "weekly", "7d"):
         return ut.format_summary(days=7)
@@ -544,11 +536,6 @@ def handle_eval_command(
             return "Usage: /usage budget <daily_tokens> [daily_prompts] [daily_seconds]"
 
     return ut.format_summary(days=1)
-            "  /bookmarks [list] [--tag <tag>] [query]\n"
-            "  /bookmarks pin <chat_id> <message_index> <excerpt> [--tags t1,t2]\n"
-            "  /bookmarks unpin <bookmark_id>\n"
-            "  /bookmarks tags"
-        )
 
     if subcmd == "tags":
         tags = bm_store.all_tags()
@@ -609,10 +596,6 @@ def handle_eval_command(
         tag_str = (" " + " ".join(f"#{t}" for t in bm.tags)) if bm.tags else ""
         lines.append(f"  - [{bm.id}] ({bm.chat_id} #{bm.message_index}){tag_str}: {bm.excerpt}")
     return "\n".join(lines)
-            "  /eval [run] [suite.jsonl] [--model <name>] [--baseline <report.json>] [--save <report.json>]\n"
-            "  /eval init [path.jsonl]\n"
-            "  /eval compare <baseline.json> <current.json>"
-        )
 
     if subcmd == "init":
         target_path = rest[0] if rest else DEFAULT_SUITE_PATH
@@ -727,7 +710,6 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
                   memory_store: MemoryStore = None,
                   knowledge_graph: KnowledgeGraph = None,
                   clipboard_manager: ClipboardHistoryManager = None):
-                  knowledge_graph: KnowledgeGraph = None):
     greet()
     manager = prompt_manager or PromptLibraryManager()
     guard = pii_guard or PIIGuard()
