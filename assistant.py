@@ -67,6 +67,7 @@ from eval_suite import (
 )
 from scheduler import CronEvaluator, ScheduledTask, TaskStore
 from search_engine import SearchEngine
+from batch_processor import DEFAULT_MAX_CHARS, expand_files, export_batch_results, run_batch
 from usage_tracker import UsageTracker
 
 # calculate() and is_time_question() now live in core.py; they stay importable from here.
@@ -321,6 +322,7 @@ def show_help():
     print("21. /forget <id>        - Remove a memory entry")
     print("22. /graph [...]        - Manage local concept graph (/graph add|link|neighbors|path|search)")
     print("23. /clip [...]         - Manage local clipboard history (/clip add|search|pin|clear|<id>)")
+    print("24. /batch --files a,b --template \"...\" [--out file.md|json] - Process files in batch")
     print("24. help                - Show available commands")
     print("25. bye                 - Exit the assistant")
     print("23. help                - Show available commands")
@@ -802,6 +804,13 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
         if command in ["bye", "exit", "quit", "goodbye"]:
             print("\nAssistant: Goodbye! Have a great day.")
             break
+
+        # Batch File Processor
+        elif command == "/batch" or command.startswith("/batch "):
+            print("\n" + handle_batch_command(
+                user_input[6:].strip(),
+                ask_fn=lambda p: ask_ai(p, persona=active_persona, model=model),
+            ))
 
         # Help
         elif command == "help":
@@ -1643,6 +1652,42 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
             tree.append_message("assistant", answer)
             last_answer = answer
             print("\nAssistant:", answer)
+
+
+def handle_batch_command(raw_args: str, ask_fn=None) -> str:
+    """Handle `/batch --files a,b --template "..." [--out report.md|json] [--max-chars N]`."""
+    import shlex
+
+    tokens = [t.strip('"').strip("'") for t in shlex.split(raw_args, posix=os.name != "nt")]
+    patterns, template, out_path, max_chars = [], "", None, DEFAULT_MAX_CHARS
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--files" and i + 1 < len(tokens):
+            i += 1
+            patterns.extend(p.strip() for p in tokens[i].split(",") if p.strip())
+        elif tok == "--template" and i + 1 < len(tokens):
+            i += 1
+            template = tokens[i]
+        elif tok == "--out" and i + 1 < len(tokens):
+            i += 1
+            out_path = tokens[i]
+        elif tok == "--max-chars" and i + 1 < len(tokens):
+            i += 1
+            max_chars = max(100, int(tokens[i]))
+        i += 1
+
+    files = expand_files(patterns)
+    if not files or not template:
+        return 'Usage: /batch --files a.py,b.py --template "Summarize {{filename}}" [--out out.md|json]'
+    fn = ask_fn or (lambda p: ask_ai(p))
+    results = run_batch(files, template, fn, max_chars=max_chars)
+    ok_count = sum(1 for r in results if r["status"] == "ok")
+    msg = f"Batch complete: {ok_count}/{len(results)} file(s) processed."
+    if out_path:
+        saved = export_batch_results(results, out_path, template=template)
+        msg += f" Saved to '{saved}'."
+    return msg
 
 
 # ---------------- START ----------------
