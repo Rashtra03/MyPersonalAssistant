@@ -1121,6 +1121,24 @@ class JugnuApp:
 
         core.save_history(HISTORY_FILE, saved_chats)
 
+    def warm_up(self):
+        if getattr(self, "_warming_up", False) is True:
+            return
+        self._warming_up = True
+
+        def task():
+            target_key = "status_offline"
+            try:
+                result = ollama_chat([{"role": "user", "content": "Reply with OK."}],
+                                     timeout=90, keep_alive="10m", options={"num_predict": 3})
+                # Only "cannot reach Ollama" counts as offline; any reply at all means it is running.
+                target_key = "status_offline" if result.error in (ERROR_CONNECTION, ERROR_TIMEOUT) else "status_ready"
+            finally:
+                self._warming_up = False
+            self.root.after(0, lambda k=target_key: self.set_status(k))
+
+        threading.Thread(target=task, daemon=True).start()
+
 def load_stylesheet(dark_mode):
     """The whole theme: dark.qss or light.qss, from beside this file."""
     with open(os.path.join(HERE, "dark.qss" if dark_mode else "light.qss"), encoding="utf-8") as f:

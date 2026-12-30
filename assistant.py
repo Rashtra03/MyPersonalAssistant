@@ -739,8 +739,14 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
                   workspace_root: str = None,
                   memory_store: MemoryStore = None,
                   knowledge_graph: KnowledgeGraph = None,
-                  clipboard_manager: ClipboardHistoryManager = None):
+                  clipboard_manager: ClipboardHistoryManager = None,
+                  initial_files=None,
+                  persona_name: str = None,
+                  model: str = None):
     greet()
+    active_persona = get_persona(persona_name) if persona_name else None
+    active_model = resolve_active_model(model or DEFAULT_MODEL)
+    active_attachments: list[AttachedDocument] = []
     manager = prompt_manager or PromptLibraryManager()
     guard = pii_guard or PIIGuard()
     shelf = snippet_manager or SnippetShelfManager()
@@ -764,7 +770,6 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
                 print(f"[Attached: {doc.filename} ({doc.formatted_size})]")
             except AttachmentError as err:
                 print(f"[Attachment error: {err}]")
-    greet()
     if active_persona and active_persona.id != "default":
         print(f"Active Persona: {active_persona.display_label} (temp: {active_persona.temperature})")
 
