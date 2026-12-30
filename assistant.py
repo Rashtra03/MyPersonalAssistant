@@ -155,7 +155,6 @@ def ask_ai(user_message, doc_context=None, workspace=None, model_override=None, 
         result = chat(messages, **kwargs)
     else:
         result = chat(messages)
-def ask_ai(user_message, persona=None, model=None, attachments=None, images=None):
 def ask_ai(
     user_message,
     persona=None,
