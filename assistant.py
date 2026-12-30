@@ -68,6 +68,7 @@ from eval_suite import (
 from scheduler import CronEvaluator, ScheduledTask, TaskStore
 from search_engine import SearchEngine
 from sync_bundle import STORE_FILES, STRATEGIES, export_bundle, restore_bundle, verify_bundle
+from context_manager import format_context_budget, get_model_context_window, pack_context
 from security_shield import SecurityAuditLog
 from usage_tracker import UsageTracker
 
@@ -324,6 +325,7 @@ def show_help():
     print("22. /graph [...]        - Manage local concept graph (/graph add|link|neighbors|path|search)")
     print("23. /clip [...]         - Manage local clipboard history (/clip add|search|pin|clear|<id>)")
     print("24. /backup export|verify|restore <file> - Encrypted backup bundle & sync")
+    print("24. /context            - Show live context-window token budget breakdown")
     print("24. /security status|audit|clear - Inspect security audit log & PII guard")
     print("24. help                - Show available commands")
     print("25. bye                 - Exit the assistant")
@@ -807,6 +809,12 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
             print("\nAssistant: Goodbye! Have a great day.")
             break
 
+        # Context Budget Breakdown
+        elif command == "/context":
+            win = get_model_context_window(active_model)
+            mem_ctx = mem_store.format_context("") if mem_store else ""
+            packed = pack_context(SYSTEM_PROMPT, tree.active_messages(), memory=mem_ctx, max_tokens=win)
+            print("\n" + format_context_budget(packed["budget"]))
         # Security & Audit
         elif command == "/security" or command.startswith("/security "):
             print("\n" + handle_security_command(user_input[9:].strip(), guard=guard))
