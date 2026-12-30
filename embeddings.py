@@ -17,8 +17,8 @@ from typing import List, Optional
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_EMBED_MODEL = "nomic-embed-text"
-DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
+from core import DEFAULT_EMBED_MODEL, OLLAMA_HOST as DEFAULT_OLLAMA_URL
+
 FALLBACK_DIMENSIONS = 128
 
 

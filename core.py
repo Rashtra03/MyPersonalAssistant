@@ -27,12 +27,21 @@ from analytics import InferenceMetrics, parse_ollama_metrics
 # ---------------- CONFIGURATION ----------------
 
 MODEL = "llama3.2:3b"
+MODEL_FAMILY = MODEL.rsplit(":", 1)[0]
+MODEL_1B = f"{MODEL_FAMILY}:1b"
+VISION_MODEL_HINT = f"{MODEL_FAMILY}-vision"
 OLLAMA_URL = "http://localhost:11434/api/chat"
+OLLAMA_HOST = OLLAMA_URL.split("/api/", 1)[0]
 OLLAMA_TAGS_URL = OLLAMA_URL.rsplit("/", 1)[0] + "/tags"
 OLLAMA_SHOW_URL = OLLAMA_URL.rsplit("/", 1)[0] + "/show"
 OLLAMA_EMBEDDINGS_URL = OLLAMA_URL.rsplit("/", 1)[0] + "/embeddings"
 DEFAULT_EMBED_MODEL = "nomic-embed-text"
 HISTORY_LIMIT = 10  # how many recent messages are sent to the model
+
+
+def post(url, **kwargs):
+    """Single centralized HTTP POST entrypoint for all Ollama requests."""
+    return requests.post(url, **kwargs)
 
 # ---------------- CLOCK ----------------
 
