@@ -8,15 +8,15 @@ from typing import Any, Generator, Sequence
 
 import requests
 
-DEFAULT_MODEL = "llama3.2:3b"
-DEFAULT_OLLAMA_HOST = "http://localhost:11434"
+from core import MODEL as DEFAULT_MODEL, MODEL_1B, OLLAMA_HOST as DEFAULT_OLLAMA_HOST, post as _core_post
+
 DEFAULT_TAGS_ENDPOINT = f"{DEFAULT_OLLAMA_HOST}/api/tags"
 DEFAULT_PULL_ENDPOINT = f"{DEFAULT_OLLAMA_HOST}/api/pull"
 DEFAULT_CHAT_ENDPOINT = f"{DEFAULT_OLLAMA_HOST}/api/chat"
 
 RECOMMENDED_MODELS = [
-    {"name": "llama3.2:1b", "desc": "1.3 GB - Ultra-fast & lightweight (ideal for laptops/CPUs)"},
-    {"name": "llama3.2:3b", "desc": "2.0 GB - Balanced default, smart and responsive"},
+    {"name": MODEL_1B, "desc": "1.3 GB - Ultra-fast & lightweight (ideal for laptops/CPUs)"},
+    {"name": DEFAULT_MODEL, "desc": "2.0 GB - Balanced default, smart and responsive"},
     {"name": "qwen2.5:1.5b", "desc": "1.0 GB - High-quality reasoning and multilingual"},
     {"name": "qwen2.5-coder:1.5b", "desc": "1.0 GB - Specialized lightweight coding assistant"},
     {"name": "deepseek-r1:1.5b", "desc": "1.1 GB - Powerful reasoning & chain-of-thought"},
@@ -190,7 +190,7 @@ def pull_model_stream(
         raise ValueError("Model name cannot be empty")
 
     url = f"{base_url.rstrip('/')}/api/pull"
-    with requests.post(url, json={"name": name}, stream=True, timeout=timeout) as response:
+    with _core_post(url, json={"name": name}, stream=True, timeout=timeout) as response:
         response.raise_for_status()
         for line in response.iter_lines():
             if line:

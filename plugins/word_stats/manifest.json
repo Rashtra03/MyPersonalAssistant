@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0",
+  "id": "word_stats",
+  "name": "Word Stats (Example Plugin)",
+  "version": "1.0.0",
+  "description": "Counts words, characters, and reading time for supplied text. Demonstrates manifest validation and zero-network sandboxing.",
+  "author": "JUGNU",
+  "entrypoint": "plugin.py:create_plugin",
+  "permissions": [],
+  "commands": [
+    {
+      "trigger": "/wordstats",
+      "description": "Analyze word count, characters, and reading time of text.",
+      "usage": "/wordstats <text>"
+    }
+  ]
+}

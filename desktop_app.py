@@ -24,6 +24,7 @@ from core import (
 )
 from strings import build_system_prompt, get_string, next_language, normalize_language
 from tts import TTSManager, DEFAULT_RATE, DEFAULT_VOLUME, RATE_MIN, RATE_MAX, clamp
+from voice_session import VoiceSession, VoiceSessionState
 from stt import (
     STTManager, STTState, DEFAULT_HOTKEY, DEFAULT_SILENCE_TIMEOUT,
     compute_rms, compute_waveform_bars, format_transcription
@@ -162,6 +163,7 @@ from context_ingest import (
 )
 from strings import build_system_prompt, get_string, next_language, normalize_language
 from tts import TTSManager, DEFAULT_RATE, DEFAULT_VOLUME, RATE_MIN, RATE_MAX, clamp
+from voice_session import VoiceSession, VoiceSessionState
 from stt import (
     STTManager, STTState, DEFAULT_HOTKEY, DEFAULT_SILENCE_TIMEOUT,
     compute_rms, compute_waveform_bars, format_transcription
@@ -1119,6 +1121,24 @@ class JugnuApp:
 
         core.save_history(HISTORY_FILE, saved_chats)
 
+    def warm_up(self):
+        if getattr(self, "_warming_up", False) is True:
+            return
+        self._warming_up = True
+
+        def task():
+            target_key = "status_offline"
+            try:
+                result = ollama_chat([{"role": "user", "content": "Reply with OK."}],
+                                     timeout=90, keep_alive="10m", options={"num_predict": 3})
+                # Only "cannot reach Ollama" counts as offline; any reply at all means it is running.
+                target_key = "status_offline" if result.error in (ERROR_CONNECTION, ERROR_TIMEOUT) else "status_ready"
+            finally:
+                self._warming_up = False
+            self.root.after(0, lambda k=target_key: self.set_status(k))
+
+        threading.Thread(target=task, daemon=True).start()
+
 def load_stylesheet(dark_mode):
     """The whole theme: dark.qss or light.qss, from beside this file."""
     with open(os.path.join(HERE, "dark.qss" if dark_mode else "light.qss"), encoding="utf-8") as f:
@@ -1397,6 +1417,175 @@ class Bubble(QFrame):
                 QApplication.clipboard().setText(self.codes[index])
                 self.show_markdown(self.app.t("code_copied_btn"))
                 QTimer.singleShot(1500, self, lambda: self.show_markdown(self.app.t("code_copy_btn")))
+
+
+class LiveVoiceDialog(QDialog):
+    """Overlay panel for full-duplex hands-free voice conversation."""
+
+    def __init__(self, app, session=None):
+        super().__init__(app)
+        self.app = app
+        self.setObjectName("liveVoiceDialog")
+        self.setWindowTitle(app.t("live_voice_title"))
+        self.setMinimumSize(460, 420)
+        self.setModal(False)
+
+        self.session = session or VoiceSession(
+            stt=getattr(app, "stt", None),
+            tts=getattr(app, "tts", None),
+            system_prompt=build_system_prompt(getattr(app, "language", "en")),
+        )
+        self._last_assistant_idx = None
+        self._transcript_lines: list[tuple[str, str]] = []
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+
+        header = QHBoxLayout()
+        self.title_label = QLabel()
+        self.title_label.setObjectName("headerTitle")
+        header.addWidget(self.title_label)
+        header.addStretch(1)
+        self.state_label = QLabel()
+        header.addWidget(self.state_label)
+        layout.addLayout(header)
+
+        self.status_banner = QLabel()
+        self.status_banner.setWordWrap(True)
+        layout.addWidget(self.status_banner)
+
+        self.transcript_view = QPlainTextEdit()
+        self.transcript_view.setReadOnly(True)
+        layout.addWidget(self.transcript_view, 1)
+
+        controls = QHBoxLayout()
+        self.start_stop_btn = QPushButton()
+        self.start_stop_btn.clicked.connect(self.toggle_session)
+        controls.addWidget(self.start_stop_btn)
+
+        self.mute_btn = QPushButton()
+        self.mute_btn.clicked.connect(self.toggle_mute)
+        controls.addWidget(self.mute_btn)
+
+        self.interrupt_btn = QPushButton()
+        self.interrupt_btn.clicked.connect(self.interrupt)
+        controls.addWidget(self.interrupt_btn)
+
+        controls.addStretch(1)
+        self.close_btn = QPushButton()
+        self.close_btn.clicked.connect(self.close)
+        controls.addWidget(self.close_btn)
+        layout.addLayout(controls)
+
+        self.poll_timer = QTimer(self)
+        self.poll_timer.setInterval(50)
+        self.poll_timer.timeout.connect(self.poll_events)
+        self.poll_timer.start()
+
+        self.retranslate()
+        self.refresh_capabilities()
+        self.update_controls()
+
+    def retranslate(self):
+        self.setWindowTitle(self.app.t("live_voice_title"))
+        self.title_label.setText(self.app.t("live_voice_title"))
+        self.transcript_view.setPlaceholderText(self.app.t("live_voice_placeholder"))
+        self.close_btn.setText(self.app.t("live_voice_close"))
+        self.interrupt_btn.setText(self.app.t("live_voice_interrupt"))
+        self.update_controls()
+
+    def refresh_capabilities(self):
+        caps = self.session.capabilities()
+        self.status_banner.setText(caps["message"])
+        self.start_stop_btn.setEnabled(caps["has_mic"] and caps["has_stt"])
+
+    def _state_text(self, state: str) -> str:
+        key = {
+            VoiceSessionState.IDLE: "live_voice_state_idle",
+            VoiceSessionState.LISTENING: "live_voice_state_listening",
+            VoiceSessionState.THINKING: "live_voice_state_thinking",
+            VoiceSessionState.SPEAKING: "live_voice_state_speaking",
+            VoiceSessionState.INTERRUPTED: "live_voice_state_interrupted",
+        }.get(state, "live_voice_state_idle")
+        return self.app.t(key)
+
+    def update_controls(self):
+        active = self.session.is_active
+        muted = self.session.is_muted
+        state = self.session.state
+        self.state_label.setText(f"● {self._state_text(state)}")
+        self.start_stop_btn.setText(
+            self.app.t("live_voice_stop") if active else self.app.t("live_voice_start")
+        )
+        self.mute_btn.setText(
+            self.app.t("live_voice_unmute") if muted else self.app.t("live_voice_mute")
+        )
+        self.mute_btn.setEnabled(active)
+        self.interrupt_btn.setEnabled(
+            active and state in (VoiceSessionState.THINKING, VoiceSessionState.SPEAKING)
+        )
+
+    def toggle_session(self):
+        if self.session.is_active:
+            self.session.stop()
+        else:
+            self.session.start()
+        self.update_controls()
+
+    def toggle_mute(self):
+        self.session.toggle_mute()
+        self.update_controls()
+
+    def interrupt(self):
+        self.session.barge_in()
+        self.update_controls()
+
+    def _render_transcript(self):
+        formatted = []
+        for role, text in self._transcript_lines:
+            label = self.app.t("you_label") if role == "user" else "JUGNU"
+            formatted.append(f"{label}: {text}")
+        self.transcript_view.setPlainText("\n\n".join(formatted))
+        bar = self.transcript_view.verticalScrollBar()
+        if bar is not None:
+            bar.setValue(bar.maximum())
+
+    def poll_events(self):
+        changed = False
+        while True:
+            try:
+                event_type, payload = self.session.event_queue.get_nowait()
+            except Exception:
+                break
+            changed = True
+            if event_type == "transcript" and isinstance(payload, dict):
+                role = payload.get("role", "assistant")
+                text = payload.get("text", "")
+                final = bool(payload.get("final", False))
+                if role == "user":
+                    self._last_assistant_idx = None
+                    self._transcript_lines.append(("user", text))
+                else:
+                    if self._last_assistant_idx is None:
+                        self._last_assistant_idx = len(self._transcript_lines)
+                        self._transcript_lines.append(("assistant", text))
+                    else:
+                        self._transcript_lines[self._last_assistant_idx] = ("assistant", text)
+                    if final:
+                        self._last_assistant_idx = None
+                self._render_transcript()
+            elif event_type == "error":
+                self.status_banner.setText(str(payload))
+        if changed:
+            self.update_controls()
+
+    def closeEvent(self, event):
+        if hasattr(self, "poll_timer") and self.poll_timer:
+            self.poll_timer.stop()
+        self.session.stop()
+        self.app.live_voice_dialog = None
+        super().closeEvent(event)
 
 
 class VoiceSettingsDialog(QDialog):
@@ -1712,7 +1901,7 @@ class ModelPullDialog(QDialog):
         layout.addWidget(custom_label)
 
         self.model_input = QLineEdit()
-        self.model_input.setPlaceholderText("e.g. llama3.2:1b, qwen2.5:3b")
+        self.model_input.setPlaceholderText(f"e.g. {core.MODEL_1B}, qwen2.5:3b")
         layout.addWidget(self.model_input)
 
         self.status_label = QLabel(self.app.t("model_pull_status_idle"))
@@ -1792,6 +1981,7 @@ class JugnuWindow(QMainWindow):
         self.tts = TTSManager(rate=self.voice_rate, volume=self.voice_volume,
                               voice_id=self.voice_id)  # Offline voice output; runs on its own thread.
         self.voice_dialog = None
+        self.live_voice_dialog = None
         self.persona_manager = get_default_manager()
         self.current_persona_id = "default"
         self.persona_dialog = None
@@ -2069,6 +2259,7 @@ class JugnuWindow(QMainWindow):
         self.persona_sidebar_btn = self.sidebar_button(side, self.open_persona_manager)
         self.voice_btn = self.sidebar_button(side, self.toggle_voice)
         self.voice_settings_btn = self.sidebar_button(side, self.open_voice_settings)
+        self.live_voice_btn = self.sidebar_button(side, self.open_live_voice)
         self.language_btn = self.sidebar_button(side, self.toggle_language)
         self.theme_btn = self.sidebar_button(side, self.toggle_theme)
         if not self.tts.available:
@@ -2572,6 +2763,8 @@ class JugnuWindow(QMainWindow):
         self.persona_btn.setToolTip(self.t("persona_manage_title"))
         self.voice_btn.setText(self.voice_button_text())
         self.voice_settings_btn.setText(self.t("voice_settings_btn"))
+        if hasattr(self, "live_voice_btn"):
+            self.live_voice_btn.setText(self.t("live_voice_btn"))
         self.language_btn.setText(self.t("language_btn", name=self.t("language_name")))
         self.theme_btn.setText(self.theme_button_text())
         self.header_title.setText(self.t("header_title"))
@@ -2586,6 +2779,8 @@ class JugnuWindow(QMainWindow):
         self.update_model_button_text()
         if self.voice_dialog is not None:
             self.voice_dialog.retranslate()
+        if getattr(self, "live_voice_dialog", None) is not None:
+            self.live_voice_dialog.retranslate()
         if self.persona_dialog is not None:
             self.persona_dialog.retranslate()
         self.refresh_personas_ui()
@@ -2661,6 +2856,13 @@ class JugnuWindow(QMainWindow):
                                 f"{result.conflicting if choice == 'fork' else 0} forked conversations.")
 
     # ---------- Voice ----------
+    def open_live_voice(self):
+        if self.live_voice_dialog is None:
+            self.live_voice_dialog = LiveVoiceDialog(self)
+        self.live_voice_dialog.show()
+        self.live_voice_dialog.raise_()
+        self.live_voice_dialog.activateWindow()
+
     def toggle_voice(self):
         self.voice_enabled = not self.voice_enabled
         if not self.voice_enabled:
@@ -3215,6 +3417,8 @@ class JugnuWindow(QMainWindow):
             except Exception:
                 pass
         self.stt.shutdown()
+        if getattr(self, "live_voice_dialog", None) is not None:
+            self.live_voice_dialog.close()
         self.tts.shutdown()
         self.root.destroy()
 
@@ -7887,6 +8091,8 @@ class JugnuWindow(QMainWindow):
         self.closed = True
         if hasattr(self, "speech_timer") and self.speech_timer:
             self.speech_timer.stop()
+        if getattr(self, "live_voice_dialog", None) is not None:
+            self.live_voice_dialog.close()
         self.tts.shutdown()
         if hasattr(self, "scheduler") and self.scheduler:
             self.scheduler.stop(timeout=1.0)

@@ -13,6 +13,8 @@ import io
 import os
 from typing import BinaryIO, List, Optional, Tuple, Union
 
+from core import VISION_MODEL_HINT as _VISION_MODEL_HINT
+
 try:
     from PIL import Image
     PIL_AVAILABLE = True
@@ -169,7 +171,7 @@ def check_vision_compatibility(model_name: Optional[str], has_images: bool) -> O
         model_display = model_name or "current"
         return (
             f"⚠️ Model '{model_display}' is a text-only model and cannot process visual images. "
-            f"Please switch to a multimodal model (such as 'llava', 'moondream', or 'llama3.2-vision') "
+            f"Please switch to a multimodal model (such as 'llava', 'moondream', or '{_VISION_MODEL_HINT}') "
             f"to analyze this image."
         )
     return None

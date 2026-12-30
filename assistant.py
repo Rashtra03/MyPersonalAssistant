@@ -125,6 +125,36 @@ def get_date():
 
 # ---------------- AI CHAT ----------------
 
+def ask_ai(user_message, doc_context=None, workspace=None, model_override=None, kb_context=None, history_messages=None, memory_context=None):
+    sys_prompt = SYSTEM_PROMPT
+    if workspace is not None:
+        ws_notes = workspace.format_context_notes()
+        if ws_notes:
+            sys_prompt = f"{sys_prompt}\n\n{ws_notes}"
+    if memory_context:
+        sys_prompt = f"{sys_prompt}\n\n{memory_context}"
+    if kb_context:
+        sys_prompt = f"{sys_prompt}\n\n{kb_context}"
+    if doc_context:
+        sys_prompt = f"{sys_prompt}\n\n{doc_context}"
+
+    convo = history_messages if history_messages else [{"role": "user", "content": user_message}]
+    messages = build_messages(sys_prompt, convo)
+    messages = build_messages(sys_prompt, [{"role": "user", "content": user_message}])
+    if workspace is not None:
+        kwargs = {"options": {"temperature": workspace.temperature, "num_ctx": workspace.num_ctx}}
+        if workspace.default_model:
+            kwargs["model"] = workspace.default_model
+    model_name = (model_override or "").strip() or (workspace.default_model if workspace is not None else "")
+    if workspace is not None or model_name:
+        kwargs = {}
+        if workspace is not None:
+            kwargs["options"] = {"temperature": workspace.temperature, "num_ctx": workspace.num_ctx}
+        if model_name:
+            kwargs["model"] = model_name
+        result = chat(messages, **kwargs)
+    else:
+        result = chat(messages)
 def ask_ai(
     user_message,
     persona=None,
@@ -709,8 +739,14 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
                   workspace_root: str = None,
                   memory_store: MemoryStore = None,
                   knowledge_graph: KnowledgeGraph = None,
-                  clipboard_manager: ClipboardHistoryManager = None):
+                  clipboard_manager: ClipboardHistoryManager = None,
+                  initial_files=None,
+                  persona_name: str = None,
+                  model: str = None):
     greet()
+    active_persona = get_persona(persona_name) if persona_name else None
+    active_model = resolve_active_model(model or DEFAULT_MODEL)
+    active_attachments: list[AttachedDocument] = []
     manager = prompt_manager or PromptLibraryManager()
     guard = pii_guard or PIIGuard()
     shelf = snippet_manager or SnippetShelfManager()
@@ -734,7 +770,6 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
                 print(f"[Attached: {doc.filename} ({doc.formatted_size})]")
             except AttachmentError as err:
                 print(f"[Attachment error: {err}]")
-    greet()
     if active_persona and active_persona.id != "default":
         print(f"Active Persona: {active_persona.display_label} (temp: {active_persona.temperature})")
 
