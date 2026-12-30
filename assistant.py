@@ -111,10 +111,6 @@ def get_date():
 # ---------------- AI CHAT ----------------
 
 def ask_ai(user_message, doc_context=None, workspace=None, model_override=None, kb_context=None, history_messages=None, memory_context=None):
-def ask_ai(user_message, doc_context=None):
-    sys_prompt = f"{SYSTEM_PROMPT}\n\n{doc_context}" if doc_context else SYSTEM_PROMPT
-    result = chat(build_messages(sys_prompt, [{"role": "user", "content": user_message}]))
-def ask_ai(user_message, doc_context=None, workspace=None, model_override=None):
     sys_prompt = SYSTEM_PROMPT
     if workspace is not None:
         ws_notes = workspace.format_context_notes()
