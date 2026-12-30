@@ -17,6 +17,7 @@ from diagnostics import (
     get_system_resources,
     run_health_check,
 )
+from security_shield import SecurityAuditLog
 
 
 class DiagnosticsDialog(tk.Toplevel):
@@ -84,6 +85,9 @@ class DiagnosticsDialog(tk.Toplevel):
         self.btn_copy = self.Button(bar, text=self.t("diag_copy_report_btn"), command=self.do_copy_report,
                                     bg=c["sidebar"], fg=c["text"], relief="flat", padx=8, pady=5, cursor="hand2")
         self.btn_copy.pack(side="right", padx=(0, 6))
+        self.btn_security = self.Button(bar, text="Security & Audit", command=self.do_show_security_audit,
+                                        bg=c["sidebar"], fg=c["text"], relief="flat", padx=8, pady=5, cursor="hand2")
+        self.btn_security.pack(side="right", padx=(0, 6))
 
         # Health & Resources pane
         tk.Label(self, text=self.t("diag_status_label"), bg=c["panel"], fg=c["text"],
@@ -212,6 +216,36 @@ class DiagnosticsDialog(tk.Toplevel):
         with open(path, "w", encoding="utf-8") as f:
             f.write(self.build_report_markdown())
         messagebox.showinfo(self.t("diag_title"), self.t("diag_report_exported", path=path), parent=self)
+
+    def do_show_security_audit(self):
+        """Open a compact Security & Audit log viewer dialog."""
+        c = self.colors
+        audit = SecurityAuditLog()
+        win = tk.Toplevel(self)
+        win.title("Security & Audit Log")
+        win.geometry("620x380")
+        win.configure(bg=c["panel"])
+        counts = audit.summary()
+        header = f"Events: {len(audit.events)}" + (
+            " | " + ", ".join(f"{k}={v}" for k, v in counts.items()) if counts else ""
+        )
+        tk.Label(win, text=header, bg=c["panel"], fg=c["text"], font=("Segoe UI", 9, "bold")).pack(
+            anchor="w", padx=12, pady=(10, 4)
+        )
+        box = tk.Text(win, bg=c["entry"], fg=c["text"], relief="flat", font=("Consolas", 9))
+        box.pack(fill="both", expand=True, padx=12, pady=4)
+        for ev in audit.events[-50:]:
+            box.insert("end", f"[{ev['ts']}] {ev['severity'].upper()} {ev['event_type']} ({ev['source']}): {ev['detail']}\n")
+        box.configure(state="disabled")
+
+        def _clear():
+            audit.clear()
+            box.configure(state="normal")
+            box.delete("1.0", "end")
+            box.configure(state="disabled")
+
+        self.Button(win, text="Clear Audit Log", command=_clear, bg=c["danger"], fg=c["accent2"],
+                    relief="flat", padx=10, pady=4).pack(pady=(4, 10))
 
     def poll_ui_queue(self):
         if not self.winfo_exists():

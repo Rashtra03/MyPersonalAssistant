@@ -235,6 +235,29 @@ class PIIGuard:
             return text
         return _MASKED_TOKEN_RE.sub(lambda m: self._token_to_value.get(m.group(0), m.group(0)), text)
 
+    def clear_tokens(self) -> None:
+        """Wipe session-scoped reversible token mappings from memory."""
+        self._value_to_token.clear()
+        self._token_to_value.clear()
+        self._type_counts.clear()
+
+    @property
+    def token_count(self) -> int:
+        return len(self._token_to_value)
+
+    def tokenize_for_llm(self, text: str, audit_log=None, source: str = "prompt") -> RedactionResult:
+        """Mask sensitive values for LLM payloads and optionally record metadata-only audit counts."""
+        res = self.redact(text)
+        if res.has_pii and audit_log is not None:
+            audit_log.record(
+                event_type="pii_redacted",
+                source=source,
+                severity="info",
+                counts=res.counts_by_type,
+                detail=f"{len(res.matches)} token(s) masked",
+            )
+        return res
+
     @staticmethod
     def format_summary(matches: List[PIIMatch] | Tuple[PIIMatch, ...]) -> str:
         """Format detected entity types and counts cleanly for UI/CLI notices."""
