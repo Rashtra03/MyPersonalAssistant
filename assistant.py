@@ -67,6 +67,7 @@ from eval_suite import (
 )
 from scheduler import CronEvaluator, ScheduledTask, TaskStore
 from search_engine import SearchEngine
+from context_manager import format_context_budget, get_model_context_window, pack_context
 from usage_tracker import UsageTracker
 
 # calculate() and is_time_question() now live in core.py; they stay importable from here.
@@ -321,6 +322,7 @@ def show_help():
     print("21. /forget <id>        - Remove a memory entry")
     print("22. /graph [...]        - Manage local concept graph (/graph add|link|neighbors|path|search)")
     print("23. /clip [...]         - Manage local clipboard history (/clip add|search|pin|clear|<id>)")
+    print("24. /context            - Show live context-window token budget breakdown")
     print("24. help                - Show available commands")
     print("25. bye                 - Exit the assistant")
     print("23. help                - Show available commands")
@@ -802,6 +804,13 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
         if command in ["bye", "exit", "quit", "goodbye"]:
             print("\nAssistant: Goodbye! Have a great day.")
             break
+
+        # Context Budget Breakdown
+        elif command == "/context":
+            win = get_model_context_window(active_model)
+            mem_ctx = mem_store.format_context("") if mem_store else ""
+            packed = pack_context(SYSTEM_PROMPT, tree.active_messages(), memory=mem_ctx, max_tokens=win)
+            print("\n" + format_context_budget(packed["budget"]))
 
         # Help
         elif command == "help":
