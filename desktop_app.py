@@ -1883,7 +1883,7 @@ class ModelPullDialog(QDialog):
         layout.addWidget(custom_label)
 
         self.model_input = QLineEdit()
-        self.model_input.setPlaceholderText("e.g. llama3.2:1b, qwen2.5:3b")
+        self.model_input.setPlaceholderText(f"e.g. {core.MODEL_1B}, qwen2.5:3b")
         layout.addWidget(self.model_input)
 
         self.status_label = QLabel(self.app.t("model_pull_status_idle"))

@@ -20,9 +20,9 @@ from strings import build_system_prompt, get_string, normalize_language
 from tts import DEFAULT_RATE, DEFAULT_VOLUME, RATE_MIN, RATE_MAX, clamp
 from assistant import calculate, is_time_question
 
+from core import MODEL, MODEL_1B, OLLAMA_URL, post as _core_post
+
 APP_TITLE = "JUGNU | Just an Unusually Genius Neural Utility"
-OLLAMA_URL = "http://localhost:11434/api/chat"
-MODEL = "llama3.2:3b"
 HISTORY_FILE = "jugnu_history.json"
 SETTINGS_FILE = "jugnu_settings.json"
 TASKS_FILE = "jugnu_tasks.json"
@@ -445,7 +445,7 @@ def ask_ollama(chat, language, persona=None, model=None):
                     return OllamaReply((advisory, True))
             except ImportError:
                 pass
-        response = requests.post(OLLAMA_URL, json={
+        response = _core_post(OLLAMA_URL, json={
             "model": chosen_model,
             "messages": model_messages(chat, language, persona=persona, model=chosen_model),
             "stream": False,
@@ -474,7 +474,7 @@ def ask_ollama(chat, language, persona=None, model=None):
 def warm_up():
     """Load the model into memory so the first real reply is fast. Blocks; True if Ollama answered."""
     try:
-        requests.post(OLLAMA_URL, json={
+        _core_post(OLLAMA_URL, json={
             "model": MODEL, "messages": [{"role": "user", "content": "Reply with OK."}],
             "stream": False, "keep_alive": "10m",
             "options": {"num_predict": 3}
