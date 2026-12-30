@@ -17,6 +17,18 @@ _PHRASE_REGEX = re.compile(r'"([^"]+)"')
 _ROLE_REGEX = re.compile(r"\brole:(user|assistant)\b", re.IGNORECASE)
 _TAG_REGEX = re.compile(r"(?:^|\s)(?:tag:([a-zA-Z0-9_-]+)|#([a-zA-Z][a-zA-Z0-9_-]*))", re.IGNORECASE)
 _PERSONA_REGEX = re.compile(r"\bpersona:([a-zA-Z0-9_-]+)\b", re.IGNORECASE)
+_AFTER_REGEX = re.compile(r"\bafter:(\d{4}-\d{2}-\d{2})\b", re.IGNORECASE)
+_BEFORE_REGEX = re.compile(r"\bbefore:(\d{4}-\d{2}-\d{2})\b", re.IGNORECASE)
+_MODEL_REGEX = re.compile(r"\bmodel:([a-zA-Z0-9_.:-]+)\b", re.IGNORECASE)
+_DATE_EXTRACT_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
+
+
+def _extract_date(*values: Any) -> str:
+    for v in values:
+        m = _DATE_EXTRACT_RE.search(str(v or ""))
+        if m:
+            return m.group(1)
+    return ""
 
 
 def tokenize(text: str) -> list[str]:
@@ -79,6 +91,9 @@ class ParsedQuery:
     role_filter: str | None = None
     tag_filters: list[str] = field(default_factory=list)
     persona_filter: str | None = None
+    after_filter: str | None = None
+    before_filter: str | None = None
+    model_filter: str | None = None
 
     @classmethod
     def parse(cls, query_str: str) -> ParsedQuery:
@@ -100,6 +115,19 @@ class ParsedQuery:
         if persona_match:
             persona_filter = persona_match.group(1).lower()
             working_str = _PERSONA_REGEX.sub(" ", working_str)
+
+        # Extract date-range and model filters
+        after_match = _AFTER_REGEX.search(working_str)
+        after_filter = after_match.group(1) if after_match else None
+        working_str = _AFTER_REGEX.sub(" ", working_str)
+
+        before_match = _BEFORE_REGEX.search(working_str)
+        before_filter = before_match.group(1) if before_match else None
+        working_str = _BEFORE_REGEX.sub(" ", working_str)
+
+        model_match = _MODEL_REGEX.search(working_str)
+        model_filter = model_match.group(1).lower() if model_match else None
+        working_str = _MODEL_REGEX.sub(" ", working_str)
 
         # Extract tag filters e.g. tag:python or #python
         raw_tags = [g1 or g2 for g1, g2 in _TAG_REGEX.findall(working_str) if (g1 or g2)]
@@ -124,6 +152,9 @@ class ParsedQuery:
             role_filter=role_filter,
             tag_filters=tag_filters,
             persona_filter=persona_filter,
+            after_filter=after_filter,
+            before_filter=before_filter,
+            model_filter=model_filter,
         )
 
     @property
@@ -194,6 +225,8 @@ class SearchEngine:
         messages = chat.get("messages", [])
         tags = [t.strip().lstrip("#").lower() for t in chat.get("tags", []) if isinstance(t, str) and t.strip()]
         persona_id = str(chat.get("persona_id", "default")).strip().lower() or "default"
+        chat_model = str(chat.get("model", "")).strip().lower()
+        chat_date = _extract_date(chat.get("date"), chat.get("created_at"), chat.get("updated_at"), chat.get("timestamp"))
         title_tokens = tokenize(chat_title)
         tag_tokens = [tok for tag in tags for tok in tokenize(tag)]
         if not messages:
@@ -205,6 +238,8 @@ class SearchEngine:
                 "role": "chat",
                 "content": chat_title,
                 "timestamp": "",
+                "date": chat_date,
+                "model": chat_model,
                 "tags": tags,
                 "persona_id": persona_id,
             }
@@ -214,7 +249,10 @@ class SearchEngine:
                 self._index.setdefault(t, {})[key] = self._index.get(t, {}).get(key, 0) + 4
         else:
             for msg_idx, msg in enumerate(messages):
-                self._index_message(chat_id, chat_title, msg_idx, msg, tags=tags, persona_id=persona_id)
+                self._index_message(
+                    chat_id, chat_title, msg_idx, msg,
+                    tags=tags, persona_id=persona_id, model=chat_model, chat_date=chat_date,
+                )
                 key = (chat_id, msg_idx)
                 for t in title_tokens:
                     self._index.setdefault(t, {})[key] = self._index.get(t, {}).get(key, 0) + 3
@@ -241,12 +279,16 @@ class SearchEngine:
         message: dict[str, Any],
         tags: list[str] | None = None,
         persona_id: str = "default",
+        model: str = "",
+        chat_date: str = "",
     ) -> None:
         role = message.get("role", "")
         content = message.get("content", "")
         if not content:
             return
         key = (chat_id, msg_idx)
+        msg_date = _extract_date(message.get("date"), message.get("timestamp"), message.get("time"), chat_date)
+        msg_model = str(message.get("model") or model or "").strip().lower()
         self._corpus[key] = {
             "chat_id": chat_id,
             "chat_title": chat_title,
@@ -254,6 +296,8 @@ class SearchEngine:
             "role": role,
             "content": content,
             "timestamp": message.get("time", ""),
+            "date": msg_date,
+            "model": msg_model,
             "tags": list(tags) if tags else [],
             "persona_id": persona_id,
         }
@@ -267,7 +311,14 @@ class SearchEngine:
         """Search indexed conversations for the query string."""
         parsed = ParsedQuery.parse(query_str)
         all_query_items = parsed.phrases + parsed.terms
-        has_metadata_filter = bool(parsed.role_filter or parsed.tag_filters or parsed.persona_filter)
+        has_metadata_filter = bool(
+            parsed.role_filter
+            or parsed.tag_filters
+            or parsed.persona_filter
+            or parsed.after_filter
+            or parsed.before_filter
+            or parsed.model_filter
+        )
         if not all_query_items and not has_metadata_filter:
             return []
 
@@ -303,6 +354,13 @@ class SearchEngine:
             if parsed.tag_filters and not all(tag in entry_tags for tag in parsed.tag_filters):
                 continue
             if parsed.persona_filter and entry.get("persona_id", "default") != parsed.persona_filter:
+                continue
+            if parsed.model_filter and parsed.model_filter not in entry.get("model", ""):
+                continue
+            entry_date = entry.get("date", "")
+            if parsed.after_filter and (not entry_date or entry_date < parsed.after_filter):
+                continue
+            if parsed.before_filter and (not entry_date or entry_date > parsed.before_filter):
                 continue
 
             content = entry["content"]
@@ -345,7 +403,9 @@ class SearchEngine:
             )
 
         results.sort(key=lambda r: r.score, reverse=True)
-        if not all_query_items and (parsed.tag_filters or parsed.persona_filter):
+        if not all_query_items and (
+            parsed.tag_filters or parsed.persona_filter or parsed.model_filter or parsed.after_filter or parsed.before_filter
+        ):
             seen_chats: set[str] = set()
             deduped: list[SearchResult] = []
             for res in results:
