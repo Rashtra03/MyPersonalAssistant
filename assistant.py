@@ -30,6 +30,7 @@ from rag_engine import RAGEngine
 from chat_tree import ChatTree
 from vision_ingest import load_image_file, resolve_vision_model
 from tool_sandbox import ToolAgentLoop
+from mcp_client import MCPServerManager
 from memory_store import MemoryStore
 from knowledge_graph import KnowledgeGraph, VALID_RELATIONS
 from clipboard_history import ClipboardHistoryManager
@@ -321,6 +322,7 @@ def show_help():
     print("21. /forget <id>        - Remove a memory entry")
     print("22. /graph [...]        - Manage local concept graph (/graph add|link|neighbors|path|search)")
     print("23. /clip [...]         - Manage local clipboard history (/clip add|search|pin|clear|<id>)")
+    print("24. /mcp list|test|enable|disable - Manage local stdio MCP tool servers")
     print("24. help                - Show available commands")
     print("25. bye                 - Exit the assistant")
     print("23. help                - Show available commands")
@@ -785,7 +787,11 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
             return "allow_once"
         return "deny"
 
-    tool_loop = ToolAgentLoop(workspace_root=workspace_root or ".", approval_cb=cli_tool_approval)
+    tool_loop = ToolAgentLoop(
+        workspace_root=workspace_root or ".",
+        approval_cb=cli_tool_approval,
+        mcp_manager=MCPServerManager(),
+    )
 
     while True:
         model_part = f" ({active_model})" if active_model != DEFAULT_MODEL else ""
@@ -802,6 +808,10 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
         if command in ["bye", "exit", "quit", "goodbye"]:
             print("\nAssistant: Goodbye! Have a great day.")
             break
+
+        # Local MCP Servers
+        elif command == "/mcp" or command.startswith("/mcp "):
+            print("\n" + handle_mcp_command(user_input[4:].strip()))
 
         # Help
         elif command == "help":
@@ -1643,6 +1653,31 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
             tree.append_message("assistant", answer)
             last_answer = answer
             print("\nAssistant:", answer)
+
+
+def handle_mcp_command(raw_args: str, manager: MCPServerManager = None) -> str:
+    """Handle `/mcp list|test|enable|disable [name]` CLI command."""
+    mgr = manager or MCPServerManager()
+    parts = raw_args.split()
+    action = parts[0].lower() if parts else "list"
+    if action == "list":
+        servers = mgr.list_servers()
+        if not servers:
+            return "No MCP servers configured in mcp_servers.json."
+        lines = [f"- {s.name} [{'ON' if s.enabled else 'OFF'}] {s.command} {' '.join(s.args)}".strip() for s in servers]
+        return "MCP Servers:\n" + "\n".join(lines)
+    if len(parts) < 2:
+        return "Usage: /mcp list|test <name>|enable <name>|disable <name>"
+    name = parts[1]
+    if action == "test":
+        ok, msg, tools = mgr.test_server(name)
+        tlist = ", ".join(t.get("name", "?") for t in tools)
+        return f"{'OK' if ok else 'ERR'}: {msg}" + (f" [{tlist}]" if tlist else "")
+    if action in ("enable", "disable"):
+        if not mgr.set_enabled(name, action == "enable"):
+            return f"MCP server '{name}' not found."
+        return f"MCP server '{name}' {'enabled' if action == 'enable' else 'disabled'}."
+    return "Usage: /mcp list|test <name>|enable <name>|disable <name>"
 
 
 # ---------------- START ----------------
