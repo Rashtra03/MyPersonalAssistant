@@ -25,20 +25,27 @@ from PySide6.QtWidgets import (
 )
 
 from rag_engine import KnowledgeBase, get_knowledge_base
+from rag_watcher import RAGWatcher
 from strings import get_string
 
 
 class KnowledgeBaseDialog(QDialog):
-    """Visual dialog to manage local RAG documents, inspect chunks, and test hybrid semantic search."""
+    """Visual dialog to manage local RAG documents, watched folders, and clickable citations."""
 
     index_updated = Signal()
 
-    def __init__(self, parent: Optional[QWidget] = None, kb: Optional[KnowledgeBase] = None):
+    def __init__(
+        self,
+        parent: Optional[QWidget] = None,
+        kb: Optional[KnowledgeBase] = None,
+        watcher: Optional[RAGWatcher] = None,
+    ):
         super().__init__(parent)
         self.kb = kb or get_knowledge_base()
+        self.watcher = watcher or RAGWatcher()
         self.setWindowTitle(self.t("kb_dialog_title", "Knowledge Base Studio (RAG)"))
         self.setMinimumSize(700, 500)
-        self.resize(800, 560)
+        self.resize(840, 600)
         self.build_ui()
 
     def t(self, key: str, fallback: str = "") -> str:
@@ -91,11 +98,18 @@ class KnowledgeBaseDialog(QDialog):
         add_dir_btn.clicked.connect(self.on_add_folder)
         btn_row.addWidget(add_dir_btn)
 
+        resync_btn = QPushButton(self.t("kb_resync_btn", "↻ Re-Sync"))
+        resync_btn.clicked.connect(self.on_resync_watched)
+        btn_row.addWidget(resync_btn)
+
         remove_btn = QPushButton(self.t("kb_remove_btn", "Remove"))
         remove_btn.clicked.connect(self.on_remove_file)
         btn_row.addWidget(remove_btn)
 
         left_layout.addLayout(btn_row)
+        self.watch_status_label = QLabel()
+        self.watch_status_label.setStyleSheet("color: #718096; font-size: 11px;")
+        left_layout.addWidget(self.watch_status_label)
         splitter.addWidget(left_widget)
 
         # Right: Interactive Semantic Search Tester
@@ -118,10 +132,15 @@ class KnowledgeBaseDialog(QDialog):
         test_row.addWidget(search_btn)
         right_layout.addLayout(test_row)
 
+        self.citation_list = QListWidget()
+        self.citation_list.setMaximumHeight(130)
+        self.citation_list.currentItemChanged.connect(self.on_select_citation)
+        right_layout.addWidget(self.citation_list)
+
         self.results_view = QPlainTextEdit()
         self.results_view.setReadOnly(True)
         self.results_view.setPlaceholderText(
-            self.t("kb_results_placeholder", "Retrieved chunks with BM25, Cosine, and RRF scores will appear here.")
+            self.t("kb_results_placeholder", "Select a citation anchor above to preview exact lines, section heading, and scores.")
         )
         right_layout.addWidget(self.results_view, 1)
 
@@ -161,9 +180,16 @@ class KnowledgeBaseDialog(QDialog):
     def update_stats(self) -> None:
         total_docs = len(self.kb.indexed_files)
         total_chunks = len(self.kb.chunks)
+        w_status = self.watcher.status() if hasattr(self, "watcher") and self.watcher else None
         self.stats_label.setText(
             f"Indexed: <b>{total_docs}</b> documents | <b>{total_chunks}</b> total chunks"
         )
+        if hasattr(self, "watch_status_label") and w_status is not None:
+            sync_text = w_status["last_sync"] or "Never"
+            self.watch_status_label.setText(
+                f"Watched: {len(w_status['watched_dirs'])} folder(s) • "
+                f"{w_status['total_files']} tracked file(s) • Last sync: {sync_text}"
+            )
 
     def on_add_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -192,15 +218,31 @@ class KnowledgeBaseDialog(QDialog):
             return
         try:
             count = self.kb.add_directory(folder, recursive=True)
+            self.watcher.add_watch_dir(folder)
+            sync_info = self.watcher.sync()
             self.refresh_list()
             self.index_updated.emit()
             QMessageBox.information(
                 self,
                 "Folder Indexed",
-                f"Successfully indexed folder '{os.path.basename(folder)}' into {count} chunks.",
+                f"Indexed '{os.path.basename(folder)}' ({count} KB chunks; watcher tracking {sync_info['total_files']} files).",
             )
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Could not index folder: {e}")
+
+    def on_resync_watched(self) -> None:
+        try:
+            report = self.watcher.sync()
+            self.refresh_list()
+            self.index_updated.emit()
+            QMessageBox.information(
+                self,
+                "Re-Sync Complete",
+                f"Added: {len(report['added'])} | Modified: {len(report['modified'])} | "
+                f"Deleted: {len(report['deleted'])} | Unchanged: {len(report['unchanged'])}",
+            )
+        except Exception as e:
+            QMessageBox.critical(self, "Error", f"Could not re-sync watched folders: {e}")
 
     def on_remove_file(self) -> None:
         cur = self.file_list.currentItem()
@@ -224,10 +266,36 @@ class KnowledgeBaseDialog(QDialog):
             self.results_view.clear()
             self.index_updated.emit()
 
+    def on_select_citation(self, current: Optional[QListWidgetItem], _previous=None) -> None:
+        if current is None:
+            return
+        preview = current.data(Qt.UserRole)
+        if preview:
+            self.results_view.setPlainText(preview)
+
     def on_test_query(self) -> None:
         query = self.query_input.text().strip()
         if not query:
             return
+        self.citation_list.clear()
+
+        watcher_results = self.watcher.search(query, top_k=5) if self.watcher and self.watcher.chunks else []
+        if watcher_results:
+            for r in watcher_results:
+                detail = (
+                    f"{r.citation_anchor}\n"
+                    f"File: {r.chunk.file_path}\n"
+                    f"Hash: {r.chunk.content_hash[:12]}\n"
+                    f"Hybrid RRF: {r.hybrid_score:.6f} | BM25: {r.bm25_score:.3f} | Cosine: {r.vector_score:.3f}\n"
+                    f"{'-' * 50}\n"
+                    f"{r.chunk.text}"
+                )
+                item = QListWidgetItem(f"{r.citation_anchor}  (RRF {r.hybrid_score:.4f})")
+                item.setData(Qt.UserRole, detail)
+                self.citation_list.addItem(item)
+            self.citation_list.setCurrentRow(0)
+            return
+
         results = self.kb.query(query, top_k=5)
         if not results:
             self.results_view.setPlainText(f"No relevant chunks found for query: '{query}'")
@@ -236,10 +304,15 @@ class KnowledgeBaseDialog(QDialog):
         lines = [f"=== Top {len(results)} Hybrid Search Matches for: '{query}' ===\n"]
         for idx, r in enumerate(results, 1):
             c = r["chunk"]
-            lines.append(
+            block = (
                 f"[{idx}] {c.doc_name} > {c.heading} (Chunk #{c.chunk_index})\n"
                 f"    RRF Score: {r['rrf_score']:.5f} | BM25: {r['bm25_score']:.2f} | Cosine: {r['vector_score']:.3f}\n"
                 f"    {'-'*50}\n"
                 f"    {c.text}\n"
             )
+            item = QListWidgetItem(f"[{idx}] {c.doc_name} > {c.heading}  (RRF {r['rrf_score']:.4f})")
+            item.setData(Qt.UserRole, block)
+            self.citation_list.addItem(item)
+            lines.append(block)
+        self.citation_list.setCurrentRow(0)
         self.results_view.setPlainText("\n".join(lines))

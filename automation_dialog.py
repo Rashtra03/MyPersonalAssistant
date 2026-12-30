@@ -184,6 +184,14 @@ class AutomationDialog(QDialog):
         self.toggle_enable_btn.clicked.connect(self.on_toggle_enabled)
         btn_row.addWidget(self.toggle_enable_btn)
 
+        self.job_pause_btn = QPushButton("⏸ Pause Job")
+        self.job_pause_btn.clicked.connect(lambda: self.on_pause_resume_job(self.selected_task_id))
+        btn_row.addWidget(self.job_pause_btn)
+
+        self.snooze_btn = QPushButton("💤 Snooze 15m")
+        self.snooze_btn.clicked.connect(lambda: self.on_snooze_job(self.selected_task_id, 15))
+        btn_row.addWidget(self.snooze_btn)
+
         self.save_btn = QPushButton("Save Task")
         self.save_btn.clicked.connect(self.on_save)
         btn_row.addWidget(self.save_btn)
@@ -204,6 +212,30 @@ class AutomationDialog(QDialog):
 
         main_layout.addWidget(splitter, 1)
 
+        # Upcoming Runs & Reminder Timeline Panel
+        timeline_header = QHBoxLayout()
+        timeline_lbl = QLabel("📅 Upcoming Runs & Reminder Timeline")
+        timeline_lbl.setStyleSheet("font-size: 10pt; font-weight: 700;")
+        timeline_header.addWidget(timeline_lbl)
+        timeline_header.addStretch()
+        self.timeline_refresh_btn = QPushButton("↻ Refresh Timeline")
+        self.timeline_refresh_btn.clicked.connect(self.refresh_timeline)
+        timeline_header.addWidget(self.timeline_refresh_btn)
+        main_layout.addLayout(timeline_header)
+
+        self.timeline_table = QTableWidget(0, 5)
+        self.timeline_table.setHorizontalHeaderLabels(["Next Run", "Task", "State", "Schedule", "Quick Actions"])
+        self.timeline_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        self.timeline_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.timeline_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        self.timeline_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        self.timeline_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        self.timeline_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.timeline_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.timeline_table.setMinimumHeight(150)
+        self.timeline_table.setMaximumHeight(200)
+        main_layout.addWidget(self.timeline_table)
+
         self.update_scheduler_status_pill()
         self.populate_tasks()
 
@@ -218,7 +250,7 @@ class AutomationDialog(QDialog):
             self.status_pill.setStyleSheet("font-size: 9pt; font-weight: 600; padding: 4px 10px; border-radius: 6px; color: #F59E0B;")
             self.pause_btn.setText("▶ Resume")
         else:
-            active_count = len([t for t in self.store.all() if t.enabled])
+            active_count = len([t for t in self.store.all() if t.enabled and not t.paused])
             self.status_pill.setText(f"● Scheduler: Active ({active_count} tasks)")
             self.status_pill.setStyleSheet("font-size: 9pt; font-weight: 600; padding: 4px 10px; border-radius: 6px; color: #10B981;")
             self.pause_btn.setText("⏸ Pause")
@@ -230,7 +262,7 @@ class AutomationDialog(QDialog):
         target_row = 0
 
         for idx, task in enumerate(tasks):
-            status_icon = "●" if task.enabled else "⏸"
+            status_icon = "⏸" if task.paused else ("●" if task.enabled else "○")
             item_text = f"{status_icon}  {task.title}\n    {task.cron_expression} • {task.last_status}"
             item = QListWidgetItem(item_text)
             item.setData(Qt.UserRole, task.id)
@@ -242,6 +274,7 @@ class AutomationDialog(QDialog):
             self.task_list.setCurrentRow(target_row)
         else:
             self.on_new_task()
+        self.refresh_timeline()
 
     def on_select_task(self, row: int):
         """Handle user selecting a task from the list."""
@@ -280,8 +313,11 @@ class AutomationDialog(QDialog):
         out_text = f"Last Run: {task.last_run or 'Never'}\nStatus: {task.last_status}\nNext Run: {task.next_run or 'N/A'}\n\n{task.last_output or ''}"
         self.output_preview.setPlainText(out_text.strip())
 
-        # Enable/Disable toggle button text
+        # Enable/Disable + Pause/Snooze controls
         self.toggle_enable_btn.setText("Disable Task" if task.enabled else "Enable Task")
+        self.job_pause_btn.setText("▶ Resume Job" if task.paused else "⏸ Pause Job")
+        self.job_pause_btn.setEnabled(True)
+        self.snooze_btn.setEnabled(True)
         self.run_btn.setEnabled(True)
         self.delete_btn.setEnabled(True)
 
@@ -295,6 +331,9 @@ class AutomationDialog(QDialog):
         self.prompt_edit.setPlainText("Provide a morning update: summary of tasks, news, or notes for today.")
         self.output_preview.setPlainText("New task — not run yet.")
         self.toggle_enable_btn.setText("Disable Task")
+        self.job_pause_btn.setText("⏸ Pause Job")
+        self.job_pause_btn.setEnabled(False)
+        self.snooze_btn.setEnabled(False)
         self.run_btn.setEnabled(False)
         self.delete_btn.setEnabled(False)
         self.title_edit.setFocus()
@@ -404,3 +443,56 @@ class AutomationDialog(QDialog):
         self.update_scheduler_status_pill()
         if hasattr(self.window, "tray_icon") and self.window.tray_icon:
             self.window.tray_icon.build_menu()
+
+    def refresh_timeline(self):
+        """Populate the upcoming runs & reminder timeline table."""
+        if not hasattr(self, "timeline_table"):
+            return
+        runs = self.store.get_upcoming_runs(limit=15, per_task=2, include_paused=True)
+        self.timeline_table.setRowCount(len(runs))
+        for row_idx, entry in enumerate(runs):
+            run_at = entry.get("run_at")
+            display_time = run_at.replace("T", " ")[:16] if run_at else "Paused"
+            self.timeline_table.setItem(row_idx, 0, QTableWidgetItem(display_time))
+            self.timeline_table.setItem(row_idx, 1, QTableWidgetItem(entry["title"]))
+            self.timeline_table.setItem(row_idx, 2, QTableWidgetItem(entry["state"].capitalize()))
+            self.timeline_table.setItem(row_idx, 3, QTableWidgetItem(entry["cron"]))
+
+            actions_widget = QWidget()
+            actions_layout = QHBoxLayout(actions_widget)
+            actions_layout.setContentsMargins(4, 2, 4, 2)
+            actions_layout.setSpacing(4)
+
+            tid = entry["task_id"]
+            is_paused = entry["state"] == "paused"
+            p_btn = QPushButton("▶ Resume" if is_paused else "⏸ Pause")
+            p_btn.clicked.connect(lambda _checked=False, t_id=tid: self.on_pause_resume_job(t_id))
+            actions_layout.addWidget(p_btn)
+
+            s_btn = QPushButton("💤 +15m")
+            s_btn.clicked.connect(lambda _checked=False, t_id=tid: self.on_snooze_job(t_id, 15))
+            actions_layout.addWidget(s_btn)
+
+            self.timeline_table.setCellWidget(row_idx, 4, actions_widget)
+
+    def on_pause_resume_job(self, task_id: Optional[str]):
+        """Pause or resume a specific scheduled task."""
+        if not task_id:
+            return
+        task = self.store.get(task_id)
+        if not task:
+            return
+        if task.paused:
+            self.store.resume_job(task_id)
+        else:
+            self.store.pause_job(task_id)
+        self.update_scheduler_status_pill()
+        self.populate_tasks(select_id=task_id)
+
+    def on_snooze_job(self, task_id: Optional[str], minutes: int = 15):
+        """Snooze a specific scheduled task by `minutes`."""
+        if not task_id:
+            return
+        self.store.snooze_job(task_id, minutes=minutes)
+        self.update_scheduler_status_pill()
+        self.populate_tasks(select_id=task_id)
