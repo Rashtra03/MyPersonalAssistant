@@ -36,6 +36,7 @@ from exporter import (
 )
 from personas import Persona, PersonaManager, BUILTIN_PERSONAS
 from vault import VaultManager
+from context_manager import format_context_budget, get_model_context_window, pack_context
 from arena import ArenaSession, ArenaMetric
 from prompt_library import PromptLibraryManager
 from prompt_dialog import PromptLibraryDialog
@@ -175,6 +176,7 @@ from exporter import (
 )
 from personas import Persona, PersonaManager, BUILTIN_PERSONAS
 from vault import VaultManager
+from context_manager import format_context_budget, get_model_context_window, pack_context
 
 APP_TITLE = "JUGNU | Just an Unusually Genius Neural Utility"
 HISTORY_FILE = "jugnu_history.json"
@@ -5199,6 +5201,14 @@ class JugnuWindow(QMainWindow):
         win.do_verify = do_verify
         win.do_vacuum = do_vacuum
         return win
+
+    def get_context_budget_summary(self, max_tokens=None) -> str:
+        """Return live context-window usage breakdown for the active chat."""
+        chat = next((c for c in self.chats if c.get("id") == self.current_id), None)
+        history = chat.get("messages", []) if chat else []
+        window = max_tokens or get_model_context_window(getattr(self, "current_model", None))
+        packed = pack_context(getattr(self, "system_prompt", ""), history, max_tokens=window)
+        return format_context_budget(packed["budget"])
 
     def open_arena_dialog(self):
         """Open the Multi-Model Side-by-Side Arena Comparison modal."""
