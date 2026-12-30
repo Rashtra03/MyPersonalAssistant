@@ -68,6 +68,7 @@ from eval_suite import (
 from scheduler import CronEvaluator, ScheduledTask, TaskStore
 from search_engine import SearchEngine
 from sync_bundle import STORE_FILES, STRATEGIES, export_bundle, restore_bundle, verify_bundle
+from security_shield import SecurityAuditLog
 from usage_tracker import UsageTracker
 
 # calculate() and is_time_question() now live in core.py; they stay importable from here.
@@ -323,6 +324,7 @@ def show_help():
     print("22. /graph [...]        - Manage local concept graph (/graph add|link|neighbors|path|search)")
     print("23. /clip [...]         - Manage local clipboard history (/clip add|search|pin|clear|<id>)")
     print("24. /backup export|verify|restore <file> - Encrypted backup bundle & sync")
+    print("24. /security status|audit|clear - Inspect security audit log & PII guard")
     print("24. help                - Show available commands")
     print("25. bye                 - Exit the assistant")
     print("23. help                - Show available commands")
@@ -804,6 +806,10 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
         if command in ["bye", "exit", "quit", "goodbye"]:
             print("\nAssistant: Goodbye! Have a great day.")
             break
+
+        # Security & Audit
+        elif command == "/security" or command.startswith("/security "):
+            print("\n" + handle_security_command(user_input[9:].strip(), guard=guard))
 
         # Help
         elif command == "help":
@@ -1699,6 +1705,27 @@ def handle_backup_command(raw_args: str, base_dir: str = ".") -> str:
         )
     except Exception as exc:
         return f"Backup error: {exc}"
+def handle_security_command(raw_args: str, guard: PIIGuard = None, audit_log: SecurityAuditLog = None) -> str:
+    """Handle `/security status|audit|clear` CLI command."""
+    audit = audit_log or SecurityAuditLog()
+    action = (raw_args.split()[0].lower() if raw_args.split() else "status")
+    if action == "status":
+        mode = guard.mode if guard else "unknown"
+        tokens = guard.token_count if guard else 0
+        counts = audit.summary()
+        summary = ", ".join(f"{k}={v}" for k, v in counts.items()) or "none"
+        return f"Security Status: pii_mode={mode}, active_tokens={tokens}, audit_events={len(audit.events)} ({summary})"
+    if action == "audit":
+        if not audit.events:
+            return "Security audit log is empty."
+        lines = [f"- [{e['severity']}] {e['event_type']} ({e['source']}): {e['detail']}" for e in audit.events[-20:]]
+        return "Security Audit Log:\n" + "\n".join(lines)
+    if action == "clear":
+        audit.clear()
+        if guard:
+            guard.clear_tokens()
+        return "Cleared security audit log and session PII tokens."
+    return "Usage: /security status|audit|clear"
 
 
 # ---------------- START ----------------

@@ -13,6 +13,7 @@ from workflow_runner import (
     WorkflowRunner,
     WorkflowStep,
 )
+from workflow_dag import DAGRunResult, export_run_log
 
 
 class WorkflowPipelineDialog(tk.Toplevel):
@@ -198,6 +199,15 @@ class WorkflowPipelineDialog(tk.Toplevel):
                                       state="disabled", bg=c["sidebar"], fg=c["text"],
                                       relief="flat", padx=10, pady=5, cursor="hand2")
         self.btn_insert.pack(side="left")
+        self.btn_resume = self.Button(ctrl, text="Retry / Resume", command=self.do_resume,
+                                      bg=c["accent2"], fg="white", relief="flat", padx=10, pady=5, cursor="hand2")
+        self.btn_resume.pack(side="left", padx=(6, 0))
+        self.btn_export_log = self.Button(ctrl, text="Export Log", command=self.do_export_log,
+                                          bg=c["panel"], fg=c["text"], relief="flat", padx=10, pady=5, cursor="hand2")
+        self.btn_export_log.pack(side="left", padx=(6, 0))
+        self.timeline_lbl = tk.Label(right, text="", bg=c["panel"], fg=c["muted"],
+                                     font=("Segoe UI", 8), anchor="w")
+        self.timeline_lbl.pack(fill="x", pady=(2, 0))
 
         self.Button(ctrl, text=self.t("persona_close_btn"), command=self._on_close,
                     bg=c["border"], fg=c["text"], relief="flat", padx=12, pady=5, cursor="hand2").pack(side="right")
@@ -240,6 +250,7 @@ class WorkflowPipelineDialog(tk.Toplevel):
 
     def _refresh_steps_list(self):
         self.steps_listbox.delete(0, "end")
+        self._update_timeline()
         for idx, step in enumerate(self._editing_steps):
             st = self._step_statuses[idx] if idx < len(self._step_statuses) else "pending"
             badge = self.t(f"workflow_status_{st}")
@@ -486,6 +497,34 @@ class WorkflowPipelineDialog(tk.Toplevel):
     def do_cancel(self):
         if self.runner:
             self.runner.cancel()
+
+    def _update_timeline(self):
+        if hasattr(self, "timeline_lbl") and self._editing_steps:
+            parts = [f"{i + 1}:{self._step_statuses[i] if i < len(self._step_statuses) else 'pending'}"
+                     for i in range(len(self._editing_steps))]
+            self.timeline_lbl.configure(text="Timeline:  " + "  →  ".join(parts))
+
+    def do_resume(self):
+        """Re-run workflow from the current step list (retry after failure/pause)."""
+        if self.runner and self.runner.is_running:
+            return
+        self.do_run()
+
+    def do_export_log(self):
+        """Export current step statuses and outputs as a JSON run log."""
+        path = filedialog.asksaveasfilename(defaultextension=".json", filetypes=[("JSON Log", "*.json")], parent=self)
+        if not path:
+            return
+        names = [s.name or f"step_{i + 1}" for i, s in enumerate(self._editing_steps)]
+        res = DAGRunResult(
+            statuses={names[i]: self._step_statuses[i] for i in range(len(names))},
+            outputs={names[i]: self._step_outputs[i] for i in range(len(names))},
+            attempts={names[i]: 1 for i in range(len(names))},
+            log=[{"step": names[i], "status": self._step_statuses[i]} for i in range(len(names))],
+            completed=bool(names) and all(st == "done" for st in self._step_statuses),
+        )
+        export_run_log(path, res)
+        messagebox.showinfo(self.t("workflow_title"), f"Exported run log to {path}", parent=self)
 
     def do_insert(self):
         if self._step_outputs and self._step_outputs[-1]:
