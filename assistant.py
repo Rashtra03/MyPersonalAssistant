@@ -30,6 +30,7 @@ from rag_engine import RAGEngine
 from chat_tree import ChatTree
 from vision_ingest import load_image_file, resolve_vision_model
 from tool_sandbox import ToolAgentLoop
+from mcp_client import MCPServerManager
 from memory_store import MemoryStore
 from knowledge_graph import KnowledgeGraph, VALID_RELATIONS
 from clipboard_history import ClipboardHistoryManager
@@ -77,6 +78,10 @@ from response_formatter import (
     save_code_blocks,
     tables_to_csv,
 )
+from batch_processor import DEFAULT_MAX_CHARS, expand_files, export_batch_results, run_batch
+from sync_bundle import STORE_FILES, STRATEGIES, export_bundle, restore_bundle, verify_bundle
+from context_manager import format_context_budget, get_model_context_window, pack_context
+from security_shield import SecurityAuditLog
 from usage_tracker import UsageTracker
 
 # calculate() and is_time_question() now live in core.py; they stay importable from here.
@@ -332,6 +337,11 @@ def show_help():
     print("22. /graph [...]        - Manage local concept graph (/graph add|link|neighbors|path|search)")
     print("23. /clip [...]         - Manage local clipboard history (/clip add|search|pin|clear|<id>)")
     print("24. /extract tables|checklist|code [--lang py] [--format csv|json|md] [--out <path>]")
+    print("24. /batch --files a,b --template \"...\" [--out file.md|json] - Process files in batch")
+    print("24. /mcp list|test|enable|disable - Manage local stdio MCP tool servers")
+    print("24. /backup export|verify|restore <file> - Encrypted backup bundle & sync")
+    print("24. /context            - Show live context-window token budget breakdown")
+    print("24. /security status|audit|clear - Inspect security audit log & PII guard")
     print("24. help                - Show available commands")
     print("25. bye                 - Exit the assistant")
     print("23. help                - Show available commands")
@@ -796,7 +806,11 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
             return "allow_once"
         return "deny"
 
-    tool_loop = ToolAgentLoop(workspace_root=workspace_root or ".", approval_cb=cli_tool_approval)
+    tool_loop = ToolAgentLoop(
+        workspace_root=workspace_root or ".",
+        approval_cb=cli_tool_approval,
+        mcp_manager=MCPServerManager(),
+    )
 
     while True:
         model_part = f" ({active_model})" if active_model != DEFAULT_MODEL else ""
@@ -817,6 +831,24 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
         # Structured Response Extractor
         elif command == "/extract" or command.startswith("/extract "):
             print("\n" + handle_extract_command(user_input[8:].strip(), last_answer))
+        # Batch File Processor
+        elif command == "/batch" or command.startswith("/batch "):
+            print("\n" + handle_batch_command(
+                user_input[6:].strip(),
+                ask_fn=lambda p: ask_ai(p, persona=active_persona, model=model),
+            ))
+        # Local MCP Servers
+        elif command == "/mcp" or command.startswith("/mcp "):
+            print("\n" + handle_mcp_command(user_input[4:].strip()))
+        # Context Budget Breakdown
+        elif command == "/context":
+            win = get_model_context_window(active_model)
+            mem_ctx = mem_store.format_context("") if mem_store else ""
+            packed = pack_context(SYSTEM_PROMPT, tree.active_messages(), memory=mem_ctx, max_tokens=win)
+            print("\n" + format_context_budget(packed["budget"]))
+        # Security & Audit
+        elif command == "/security" or command.startswith("/security "):
+            print("\n" + handle_security_command(user_input[9:].strip(), guard=guard))
 
         # Help
         elif command == "help":
@@ -1342,6 +1374,10 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
                 else:
                     print("\nAssistant: Usage: /tag <add|remove|list> [tag_name]")
 
+        # Encrypted Backup Bundle & Sync
+        elif command == "/backup" or command.startswith("/backup "):
+            print("\n" + handle_backup_command(user_input[7:].strip(), base_dir=workspace_root or "."))
+
         # Export chat
         elif command.startswith("/export"):
             parts = user_input.split()
@@ -1714,6 +1750,132 @@ def handle_extract_command(raw_args: str, text: str) -> str:
         saved_files = save_code_blocks(blocks, out_path)
         return f"Saved {len(saved_files)} code block(s) to '{out_path}'."
     return "\n\n".join(f"# {b['filename']} ({b['language']})\n{b['code']}" for b in blocks)
+def handle_batch_command(raw_args: str, ask_fn=None) -> str:
+    """Handle `/batch --files a,b --template "..." [--out report.md|json] [--max-chars N]`."""
+    import shlex
+
+    tokens = [t.strip('"').strip("'") for t in shlex.split(raw_args, posix=os.name != "nt")]
+    patterns, template, out_path, max_chars = [], "", None, DEFAULT_MAX_CHARS
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--files" and i + 1 < len(tokens):
+            i += 1
+            patterns.extend(p.strip() for p in tokens[i].split(",") if p.strip())
+        elif tok == "--template" and i + 1 < len(tokens):
+            i += 1
+            template = tokens[i]
+        elif tok == "--out" and i + 1 < len(tokens):
+            i += 1
+            out_path = tokens[i]
+        elif tok == "--max-chars" and i + 1 < len(tokens):
+            i += 1
+            max_chars = max(100, int(tokens[i]))
+        i += 1
+
+    files = expand_files(patterns)
+    if not files or not template:
+        return 'Usage: /batch --files a.py,b.py --template "Summarize {{filename}}" [--out out.md|json]'
+    fn = ask_fn or (lambda p: ask_ai(p))
+    results = run_batch(files, template, fn, max_chars=max_chars)
+    ok_count = sum(1 for r in results if r["status"] == "ok")
+    msg = f"Batch complete: {ok_count}/{len(results)} file(s) processed."
+    if out_path:
+        saved = export_batch_results(results, out_path, template=template)
+        msg += f" Saved to '{saved}'."
+    return msg
+def handle_mcp_command(raw_args: str, manager: MCPServerManager = None) -> str:
+    """Handle `/mcp list|test|enable|disable [name]` CLI command."""
+    mgr = manager or MCPServerManager()
+    parts = raw_args.split()
+    action = parts[0].lower() if parts else "list"
+    if action == "list":
+        servers = mgr.list_servers()
+        if not servers:
+            return "No MCP servers configured in mcp_servers.json."
+        lines = [f"- {s.name} [{'ON' if s.enabled else 'OFF'}] {s.command} {' '.join(s.args)}".strip() for s in servers]
+        return "MCP Servers:\n" + "\n".join(lines)
+    if len(parts) < 2:
+        return "Usage: /mcp list|test <name>|enable <name>|disable <name>"
+    name = parts[1]
+    if action == "test":
+        ok, msg, tools = mgr.test_server(name)
+        tlist = ", ".join(t.get("name", "?") for t in tools)
+        return f"{'OK' if ok else 'ERR'}: {msg}" + (f" [{tlist}]" if tlist else "")
+    if action in ("enable", "disable"):
+        if not mgr.set_enabled(name, action == "enable"):
+            return f"MCP server '{name}' not found."
+        return f"MCP server '{name}' {'enabled' if action == 'enable' else 'disabled'}."
+    return "Usage: /mcp list|test <name>|enable <name>|disable <name>"
+def handle_backup_command(raw_args: str, base_dir: str = ".") -> str:
+    """Handle `/backup export|verify|restore <path>` CLI command."""
+    import getpass
+    import shlex
+
+    parts = [p.strip('"').strip("'") for p in shlex.split(raw_args, posix=os.name != "nt")]
+    if len(parts) < 2 or parts[0].lower() not in ("export", "verify", "restore"):
+        return (
+            "Usage:\n"
+            "  /backup export <file> [--stores a,b] [--password pw]\n"
+            "  /backup verify <file> [--password pw]\n"
+            f"  /backup restore <file> [--stores a,b] [--strategy {'|'.join(STRATEGIES)}] [--dry-run] [--password pw]"
+        )
+    action, path = parts[0].lower(), parts[1]
+    stores, strategy, dry_run, password = None, "merge_by_timestamp", False, None
+    i = 2
+    while i < len(parts):
+        tok = parts[i]
+        if tok == "--dry-run":
+            dry_run = True
+        elif tok == "--stores" and i + 1 < len(parts):
+            i += 1
+            stores = [s for s in parts[i].split(",") if s.strip()]
+        elif tok == "--strategy" and i + 1 < len(parts):
+            i += 1
+            strategy = parts[i]
+        elif tok == "--password" and i + 1 < len(parts):
+            i += 1
+            password = parts[i]
+        i += 1
+    if password is None:
+        password = getpass.getpass("Bundle passphrase: ")
+    try:
+        if action == "export":
+            res = export_bundle(path, password, stores=stores, base_dir=base_dir)
+            return f"Exported {len(res['manifest'])} store(s) to '{path}' (schema v{res['schema_version']})."
+        if action == "verify":
+            bundle = verify_bundle(path, password)
+            return f"Verified '{path}' (schema v{bundle['schema_version']}, {len(bundle['manifest'])} store(s))."
+        res = restore_bundle(path, password, stores=stores, strategy=strategy, base_dir=base_dir, dry_run=dry_run)
+        t = res["totals"]
+        label = "Dry-run preview" if dry_run else "Restore complete"
+        return (
+            f"{label} ({res['strategy']}): "
+            f"+{t['added']} added, ~{t['updated']} updated, !{t['conflicts']} conflicts, ={t['kept']} kept."
+        )
+    except Exception as exc:
+        return f"Backup error: {exc}"
+def handle_security_command(raw_args: str, guard: PIIGuard = None, audit_log: SecurityAuditLog = None) -> str:
+    """Handle `/security status|audit|clear` CLI command."""
+    audit = audit_log or SecurityAuditLog()
+    action = (raw_args.split()[0].lower() if raw_args.split() else "status")
+    if action == "status":
+        mode = guard.mode if guard else "unknown"
+        tokens = guard.token_count if guard else 0
+        counts = audit.summary()
+        summary = ", ".join(f"{k}={v}" for k, v in counts.items()) or "none"
+        return f"Security Status: pii_mode={mode}, active_tokens={tokens}, audit_events={len(audit.events)} ({summary})"
+    if action == "audit":
+        if not audit.events:
+            return "Security audit log is empty."
+        lines = [f"- [{e['severity']}] {e['event_type']} ({e['source']}): {e['detail']}" for e in audit.events[-20:]]
+        return "Security Audit Log:\n" + "\n".join(lines)
+    if action == "clear":
+        audit.clear()
+        if guard:
+            guard.clear_tokens()
+        return "Cleared security audit log and session PII tokens."
+    return "Usage: /security status|audit|clear"
 
 
 # ---------------- START ----------------

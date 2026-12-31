@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
 from core import ERROR_OTHER, chat_raw, local_datetime_text
+from mcp_client import is_mcp_tool
 
 
 MAX_TOOL_OUTPUT = 3000
@@ -257,14 +258,17 @@ class ToolAgentLoop:
         workspace_root: str = ".",
         approval_cb: Optional[Callable[[str, Dict[str, Any], bool], str]] = None,
         max_iterations: int = DEFAULT_MAX_ITERATIONS,
+        mcp_manager=None,
     ):
         self.workspace_root = os.path.abspath(workspace_root or ".")
         self.approval_cb = approval_cb
         self.max_iterations = max(1, int(max_iterations))
+        self.mcp_manager = mcp_manager
         self.allow_read_only_session = False
 
     def _authorize(self, tool_name: str, args: Dict[str, Any]) -> bool:
-        is_ro = tool_name in READ_ONLY_TOOLS
+        # MCP tools are external and always require explicit approval clearance.
+        is_ro = (tool_name in READ_ONLY_TOOLS) and not is_mcp_tool(tool_name)
         if is_ro and self.allow_read_only_session:
             return True
         if self.approval_cb is None:
@@ -284,8 +288,12 @@ class ToolAgentLoop:
             }
         trace: List[Dict[str, Any]] = []
 
+        tools = list(TOOL_SCHEMAS)
+        if self.mcp_manager is not None:
+            tools.extend(self.mcp_manager.discover_tool_schemas())
+
         for _step in range(self.max_iterations):
-            res = chat_raw(convo, tools=TOOL_SCHEMAS, **chat_kwargs)
+            res = chat_raw(convo, tools=tools, **chat_kwargs)
             if not res.get("ok"):
                 return ToolRunResult(
                     answer="",
@@ -326,7 +334,12 @@ class ToolAgentLoop:
                     convo.append({"role": "tool", "name": tname, "content": out})
                     continue
                 try:
-                    out = execute_tool(tname, targs, workspace_root=self.workspace_root)
+                    if is_mcp_tool(tname):
+                        if self.mcp_manager is None:
+                            raise RuntimeError("No MCP manager configured.")
+                        out = _truncate(self.mcp_manager.call_tool(tname, targs))
+                    else:
+                        out = execute_tool(tname, targs, workspace_root=self.workspace_root)
                 except Exception as exc:
                     out = f"Tool error ({type(exc).__name__}): {exc}"
                 trace.append({"tool": tname, "arguments": targs, "approved": True, "output": out})
