@@ -17,6 +17,7 @@ from diagnostics import (
     get_system_resources,
     run_health_check,
 )
+from usage_tracker import UsageTracker, format_stats_report
 from security_shield import SecurityAuditLog
 
 
@@ -85,6 +86,9 @@ class DiagnosticsDialog(tk.Toplevel):
         self.btn_copy = self.Button(bar, text=self.t("diag_copy_report_btn"), command=self.do_copy_report,
                                     bg=c["sidebar"], fg=c["text"], relief="flat", padx=8, pady=5, cursor="hand2")
         self.btn_copy.pack(side="right", padx=(0, 6))
+        self.btn_usage = self.Button(bar, text="Usage Dashboard", command=self.do_show_usage_dashboard,
+                                     bg=c["sidebar"], fg=c["text"], relief="flat", padx=8, pady=5, cursor="hand2")
+        self.btn_usage.pack(side="right", padx=(0, 6))
         self.btn_security = self.Button(bar, text="Security & Audit", command=self.do_show_security_audit,
                                         bg=c["sidebar"], fg=c["text"], relief="flat", padx=8, pady=5, cursor="hand2")
         self.btn_security.pack(side="right", padx=(0, 6))
@@ -216,6 +220,19 @@ class DiagnosticsDialog(tk.Toplevel):
         with open(path, "w", encoding="utf-8") as f:
             f.write(self.build_report_markdown())
         messagebox.showinfo(self.t("diag_title"), self.t("diag_report_exported", path=path), parent=self)
+
+    def do_show_usage_dashboard(self):
+        """Open a compact Usage Dashboard modal showing tokens, p50/p95 latency, and model breakdown."""
+        c = self.colors
+        tracker = UsageTracker()
+        win = tk.Toplevel(self)
+        win.title("Usage & Latency Dashboard")
+        win.geometry("620x360")
+        win.configure(bg=c["panel"])
+        box = tk.Text(win, bg=c["entry"], fg=c["text"], relief="flat", font=("Consolas", 9))
+        box.pack(fill="both", expand=True, padx=12, pady=12)
+        box.insert("1.0", format_stats_report(list(tracker._records), period="all"))
+        box.configure(state="disabled")
 
     def do_show_security_audit(self):
         """Open a compact Security & Audit log viewer dialog."""

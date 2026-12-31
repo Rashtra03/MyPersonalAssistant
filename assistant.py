@@ -68,6 +68,7 @@ from eval_suite import (
 )
 from scheduler import CronEvaluator, ScheduledTask, TaskStore
 from search_engine import SearchEngine
+from usage_tracker import UsageTracker, export_usage, filter_by_date_range, format_stats_report
 from batch_processor import DEFAULT_MAX_CHARS, expand_files, export_batch_results, run_batch
 from sync_bundle import STORE_FILES, STRATEGIES, export_bundle, restore_bundle, verify_bundle
 from context_manager import format_context_budget, get_model_context_window, pack_context
@@ -326,6 +327,7 @@ def show_help():
     print("21. /forget <id>        - Remove a memory entry")
     print("22. /graph [...]        - Manage local concept graph (/graph add|link|neighbors|path|search)")
     print("23. /clip [...]         - Manage local clipboard history (/clip add|search|pin|clear|<id>)")
+    print("24. /stats [day|week|month] [--export csv|json] - Usage & latency dashboard")
     print("24. /batch --files a,b --template \"...\" [--out file.md|json] - Process files in batch")
     print("24. /mcp list|test|enable|disable - Manage local stdio MCP tool servers")
     print("24. /backup export|verify|restore <file> - Encrypted backup bundle & sync")
@@ -817,6 +819,9 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
             print("\nAssistant: Goodbye! Have a great day.")
             break
 
+        # Usage Dashboard
+        elif command == "/stats" or command.startswith("/stats "):
+            print("\n" + handle_stats_command(user_input[6:].strip()))
         # Batch File Processor
         elif command == "/batch" or command.startswith("/batch "):
             print("\n" + handle_batch_command(
@@ -1688,6 +1693,33 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
             print("\nAssistant:", answer)
 
 
+def handle_stats_command(raw_args: str, tracker: UsageTracker = None, price_table=None) -> str:
+    """Handle `/stats [day|week|month] [--export csv|json]` CLI command."""
+    from datetime import date, timedelta
+
+    ut = tracker or UsageTracker()
+    parts = raw_args.split()
+    period = "week"
+    export_fmt = None
+    i = 0
+    while i < len(parts):
+        tok = parts[i].lower()
+        if tok in ("day", "week", "month"):
+            period = tok
+        elif tok == "--export" and i + 1 < len(parts):
+            i += 1
+            export_fmt = parts[i].lower()
+        i += 1
+    days_map = {"day": 0, "week": 6, "month": 29}
+    today = date.today()
+    start = today - timedelta(days=days_map[period])
+    filtered = filter_by_date_range(list(ut._records), start=start, end=today)
+    report = format_stats_report(filtered, period=period, price_table=price_table)
+    if export_fmt:
+        out_path = f"usage_export_{period}.{export_fmt}"
+        saved = export_usage(filtered, out_path, price_table=price_table, fmt=export_fmt)
+        report += f"\nExported to '{saved}'."
+    return report
 def handle_batch_command(raw_args: str, ask_fn=None) -> str:
     """Handle `/batch --files a,b --template "..." [--out report.md|json] [--max-chars N]`."""
     import shlex
