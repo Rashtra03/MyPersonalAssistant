@@ -16,7 +16,7 @@ QToolTip {
 
 /* ---------- Buttons ---------- */
 QPushButton {
-    background: #8B6CF0;
+    background: #6342C7;
     color: white;
     border: none;
     border-radius: 8px;
@@ -34,11 +34,11 @@ QPushButton:disabled {
     color: #B7A9D8;
 }
 QPushButton:focus {
-    outline: none;
+    border: 2px solid #F4EEFF;
 }
 QPushButton[variant="danger"] {
     background: #4B2A40;
-    color: #D946A6;
+    color: #FF9AD5;
 }
 QPushButton[variant="danger"]:hover {
     color: #F4EEFF;
