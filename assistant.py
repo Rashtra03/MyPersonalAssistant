@@ -78,6 +78,7 @@ from response_formatter import (
     save_code_blocks,
     tables_to_csv,
 )
+from usage_tracker import UsageTracker, export_usage, filter_by_date_range, format_stats_report
 from batch_processor import DEFAULT_MAX_CHARS, expand_files, export_batch_results, run_batch
 from sync_bundle import STORE_FILES, STRATEGIES, export_bundle, restore_bundle, verify_bundle
 from context_manager import format_context_budget, get_model_context_window, pack_context
@@ -337,6 +338,7 @@ def show_help():
     print("22. /graph [...]        - Manage local concept graph (/graph add|link|neighbors|path|search)")
     print("23. /clip [...]         - Manage local clipboard history (/clip add|search|pin|clear|<id>)")
     print("24. /extract tables|checklist|code [--lang py] [--format csv|json|md] [--out <path>]")
+    print("24. /stats [day|week|month] [--export csv|json] - Usage & latency dashboard")
     print("24. /batch --files a,b --template \"...\" [--out file.md|json] - Process files in batch")
     print("24. /mcp list|test|enable|disable - Manage local stdio MCP tool servers")
     print("24. /backup export|verify|restore <file> - Encrypted backup bundle & sync")
@@ -831,6 +833,9 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
         # Structured Response Extractor
         elif command == "/extract" or command.startswith("/extract "):
             print("\n" + handle_extract_command(user_input[8:].strip(), last_answer))
+        # Usage Dashboard
+        elif command == "/stats" or command.startswith("/stats "):
+            print("\n" + handle_stats_command(user_input[6:].strip()))
         # Batch File Processor
         elif command == "/batch" or command.startswith("/batch "):
             print("\n" + handle_batch_command(
@@ -1632,11 +1637,17 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
                             c = m["chunk"]
                             print(f"{idx}. {c.doc_name} (RRF: {m['rrf_score']:.4f})")
                             print(f"   {c.text[:120]}...\n")
+            elif subcmd == "stats":
+                st = kb.get_kb_stats()
+                print(
+                    f"\nKnowledge Base Stats: {st['files']} file(s), {st['chunks']} chunk(s), "
+                    f"{st['hashed_files']} hashed, extensions={st['extensions']}"
+                )
             elif subcmd == "clear":
                 kb.clear()
                 print("\nAssistant: Knowledge base index cleared.")
             else:
-                print(f"\nAssistant: Unknown RAG action '{subcmd}'. Available: status, index, search, clear.")
+                print(f"\nAssistant: Unknown RAG action '{subcmd}'. Available: status, stats, index, search, clear.")
 
         # General AI question
         else:
@@ -1750,6 +1761,33 @@ def handle_extract_command(raw_args: str, text: str) -> str:
         saved_files = save_code_blocks(blocks, out_path)
         return f"Saved {len(saved_files)} code block(s) to '{out_path}'."
     return "\n\n".join(f"# {b['filename']} ({b['language']})\n{b['code']}" for b in blocks)
+def handle_stats_command(raw_args: str, tracker: UsageTracker = None, price_table=None) -> str:
+    """Handle `/stats [day|week|month] [--export csv|json]` CLI command."""
+    from datetime import date, timedelta
+
+    ut = tracker or UsageTracker()
+    parts = raw_args.split()
+    period = "week"
+    export_fmt = None
+    i = 0
+    while i < len(parts):
+        tok = parts[i].lower()
+        if tok in ("day", "week", "month"):
+            period = tok
+        elif tok == "--export" and i + 1 < len(parts):
+            i += 1
+            export_fmt = parts[i].lower()
+        i += 1
+    days_map = {"day": 0, "week": 6, "month": 29}
+    today = date.today()
+    start = today - timedelta(days=days_map[period])
+    filtered = filter_by_date_range(list(ut._records), start=start, end=today)
+    report = format_stats_report(filtered, period=period, price_table=price_table)
+    if export_fmt:
+        out_path = f"usage_export_{period}.{export_fmt}"
+        saved = export_usage(filtered, out_path, price_table=price_table, fmt=export_fmt)
+        report += f"\nExported to '{saved}'."
+    return report
 def handle_batch_command(raw_args: str, ask_fn=None) -> str:
     """Handle `/batch --files a,b --template "..." [--out report.md|json] [--max-chars N]`."""
     import shlex

@@ -495,7 +495,13 @@ class KnowledgeBase:
             with open(norm_path, "r", encoding="utf-8", errors="replace") as f:
                 content = f.read()
         except Exception as e:
-            logger.error("Failed to read file %s: %e", norm_path, e)
+            logger.error("Failed to read file %s: %s", norm_path, e)
+            return 0
+
+        if not hasattr(self, "file_hashes"):
+            self.file_hashes = {}
+        content_hash = _sha256_text(content)
+        if norm_path in self.indexed_files and self.file_hashes.get(norm_path) == content_hash:
             return 0
 
         # Remove existing chunks for this file if re-indexing
@@ -513,14 +519,30 @@ class KnowledgeBase:
             self.chunks[chunk.id] = chunk
 
         self.indexed_files.add(norm_path)
+        self.file_hashes[norm_path] = content_hash
         self._rebuild_bm25()
         self.save()
         return len(new_chunks)
 
-    def add_directory(self, dir_path: str, recursive: bool = True) -> int:
+    def prune_missing(self, under_dir: Optional[str] = None) -> List[str]:
+        """Remove indexed files that no longer exist on disk without leaving orphaned chunks."""
+        pruned: List[str] = []
+        prefix = os.path.normpath(under_dir) if under_dir else None
+        for path in list(self.indexed_files):
+            if prefix and not path.startswith(prefix):
+                continue
+            if not os.path.isfile(path):
+                self.remove_file(path)
+                pruned.append(path)
+        return pruned
+
+    def add_directory(self, dir_path: str, recursive: bool = True, prune: bool = True) -> int:
         norm_dir = os.path.normpath(dir_path)
         if not os.path.isdir(norm_dir):
             raise NotADirectoryError(f"Directory not found: {norm_dir}")
+
+        if prune:
+            self.prune_missing(under_dir=norm_dir)
 
         total_chunks = 0
         for root, _, files in os.walk(norm_dir):
@@ -532,7 +554,7 @@ class KnowledgeBase:
                         count = self.add_file(full_path)
                         total_chunks += count
                     except Exception as e:
-                        logger.warning("Error indexing %s: %e", full_path, e)
+                        logger.warning("Error indexing %s: %s", full_path, e)
             if not recursive:
                 break
         return total_chunks
@@ -544,6 +566,8 @@ class KnowledgeBase:
             del self.chunks[cid]
         if norm_path in self.indexed_files:
             self.indexed_files.remove(norm_path)
+        if hasattr(self, "file_hashes"):
+            self.file_hashes.pop(norm_path, None)
         if to_del:
             self._rebuild_bm25()
             self.save()
@@ -597,9 +621,10 @@ class KnowledgeBase:
         parent = os.path.dirname(self.index_path)
         if parent:
             os.makedirs(parent, exist_ok=True)
+        vals = self.chunks.values() if isinstance(self.chunks, dict) else self.chunks
         payload = {
             "file_hashes": self.file_hashes,
-            "chunks": [c.to_dict() for c in self.chunks],
+            "chunks": [c.to_dict() if hasattr(c, "to_dict") else vars(c) for c in vals],
         }
         with open(self.index_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2, ensure_ascii=False)
@@ -823,23 +848,58 @@ class KnowledgeBase:
         blocks = [f"{item.citation_id} ({item.source_label})\n{item.chunk.text}" for item in items]
         return header + "\n\n".join(blocks)
 
+    def get_kb_stats(self) -> Dict[str, Any]:
+        """Return summary statistics for the indexed knowledge base."""
+        exts: Dict[str, int] = {}
+        for p in self.indexed_files:
+            ext = os.path.splitext(p)[1].lower() or "other"
+            exts[ext] = exts.get(ext, 0) + 1
+        return {
+            "files": len(self.indexed_files),
+            "chunks": len(self.chunks),
+            "hashed_files": len(getattr(self, "file_hashes", {})),
+            "extensions": dict(sorted(exts.items())),
+        }
+
     def query(
         self,
         query_text: str,
         top_k: int = 3,
         min_score: float = 0.0,
     ) -> List[Dict[str, Any]]:
-        """Hybrid search combining BM25 keyword matching and Vector Cosine Similarity via RRF."""
+        """Hybrid search supporting source:<name> and ext:<.md|.py> filters with citations."""
         if not self.chunks or not query_text.strip():
             return []
 
+        src_m = re.search(r"\bsource:([^\s]+)", query_text, re.IGNORECASE)
+        ext_m = re.search(r"\bext:([^\s]+)", query_text, re.IGNORECASE)
+        source_filter = src_m.group(1).lower() if src_m else None
+        ext_filter = ext_m.group(1).lower() if ext_m else None
+        if ext_filter and not ext_filter.startswith("."):
+            ext_filter = "." + ext_filter
+        clean_query = re.sub(r"\b(?:source|ext):[^\s]+", "", query_text, flags=re.IGNORECASE).strip()
+        if not clean_query and not (source_filter or ext_filter):
+            return []
+
+        def _matches_filter(chunk) -> bool:
+            if source_filter and source_filter not in chunk.doc_name.lower() and source_filter not in chunk.doc_path.lower():
+                return False
+            if ext_filter and os.path.splitext(chunk.doc_name)[1].lower() != ext_filter:
+                return False
+            return True
+
         # 1. Lexical BM25 Ranking
-        bm25_scored = self.bm25.score(query_text, top_k=top_k * 3)
+        bm25_scored = [
+            (cid, s) for cid, s in self.bm25.score(clean_query or query_text, top_k=max(len(self.chunks), top_k * 3))
+            if cid in self.chunks and _matches_filter(self.chunks[cid])
+        ]
 
         # 2. Dense Vector Ranking
-        q_vec = self.embed_client.embed_single(query_text)
+        q_vec = self.embed_client.embed_single(clean_query or query_text)
         vector_scored: List[Tuple[str, float]] = []
         for cid, chunk in self.chunks.items():
+            if not _matches_filter(chunk):
+                continue
             if chunk.embedding:
                 sim = cosine_similarity(q_vec, chunk.embedding)
                 vector_scored.append((cid, sim))
@@ -849,20 +909,27 @@ class KnowledgeBase:
         # 3. Reciprocal Rank Fusion
         fused = reciprocal_rank_fusion(bm25_scored, vector_scored, k=60)
 
-        # Build output objects
+        # Build output objects with citation metadata
         results = []
         for cid, rrf_score in fused[:top_k]:
             if rrf_score < min_score:
                 continue
             chunk = self.chunks[cid]
-            # Lookup individual component scores for inspection
             bm25_val = next((s for c, s in bm25_scored if c == cid), 0.0)
             vec_val = next((s for c, s in vector_scored if c == cid), 0.0)
+            snippet = " ".join(chunk.text.split())[:140]
+            citation = {
+                "source": chunk.doc_name,
+                "chunk_index": chunk.chunk_index,
+                "snippet": snippet,
+                "formatted": f"[{chunk.doc_name} #chunk-{chunk.chunk_index}] {snippet}",
+            }
             results.append({
                 "chunk": chunk,
                 "rrf_score": rrf_score,
                 "bm25_score": bm25_val,
                 "vector_score": vec_val,
+                "citation": citation,
             })
         return results
 

@@ -220,6 +220,28 @@ The test suite covers calculator operations, error handling, unsupported express
 
 **Note:** Running the tests does not require starting the Ollama server. Qt window tests use `pytest-qt` and can run offscreen, so no visible window should open. Core application logic is also covered separately through `core.py` and `jugnu_core.py`.
 
+## ⌨️ Keyboard Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+K` | Open Command Palette |
+| `Ctrl+Enter` | Send message |
+| `Escape` | Close active modal / cancel |
+| `F1` / `Ctrl+/` | Open Shortcuts Help dialog |
+| `Ctrl+N` | New chat |
+| `Ctrl+F` | Focus search |
+| `Ctrl+D` | Toggle dark / light theme |
+| `Ctrl+L` | Toggle language |
+| `Ctrl+M` | Open Memory dialog |
+| `Ctrl+H` | Toggle performance HUD |
+| `Ctrl+Up` / `Ctrl+Down` | Previous / next chat |
+| `Ctrl+,` | Voice settings |
+| `Ctrl+Shift+A` | Automation / Scheduler dialog |
+| `Ctrl+Shift+T` | Time Capsule dialog |
+| `Ctrl+Shift+E` | Extensions dialog |
+| `Ctrl+Shift+K` | Knowledge Base dialog |
+| `Ctrl+Shift+S` | Toggle voice |
+
 ## 👩‍💻 Project Admin
 
 **Kismat Kumari** ([@kismatkumari56](https://github.com/kismatkumari56))
