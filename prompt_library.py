@@ -9,6 +9,7 @@ Provides:
 """
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
@@ -92,6 +93,7 @@ class PromptTemplate:
     is_builtin: bool = False
     created_at: str = field(default_factory=lambda: datetime.now().isoformat())
     updated_at: str = field(default_factory=lambda: datetime.now().isoformat())
+    versions: List[Dict[str, str]] = field(default_factory=list)
 
     def __post_init__(self):
         self.variables = extract_variables(self.template_text)
@@ -108,6 +110,7 @@ class PromptTemplate:
             "is_builtin": bool(self.is_builtin),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "versions": list(self.versions),
         }
 
     @classmethod
@@ -124,6 +127,7 @@ class PromptTemplate:
             is_builtin=bool(data.get("is_builtin", False)),
             created_at=str(data.get("created_at") or now),
             updated_at=str(data.get("updated_at") or now),
+            versions=[dict(v) for v in data.get("versions", []) if isinstance(v, dict) and "template_text" in v],
         )
 
     def validate(self) -> Tuple[bool, Optional[str]]:
@@ -139,6 +143,33 @@ class PromptTemplate:
 
     def render(self, values: Optional[Dict[str, Any]] = None) -> str:
         return render_template(self.template_text, values)
+
+
+def validate_variables(template_text: str, values: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Return list of required {{variable}} placeholders missing or empty in values."""
+    vals = values or {}
+    missing: List[str] = []
+    for var in extract_variables(template_text):
+        name = var.get("name") or ""
+        default = var.get("default")
+        if default is not None:
+            continue
+        raw = vals.get(name)
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            missing.append(name)
+    return missing
+
+
+def diff_versions(old_text: str, new_text: str, from_label: str = "previous", to_label: str = "current") -> str:
+    """Return a unified diff preview between two template versions."""
+    return "".join(
+        difflib.unified_diff(
+            (old_text or "").splitlines(keepends=True),
+            (new_text or "").splitlines(keepends=True),
+            fromfile=from_label,
+            tofile=to_label,
+        )
+    )
 
 
 BUILTIN_TEMPLATES: List[PromptTemplate] = [
@@ -329,15 +360,21 @@ class PromptLibraryManager:
         if not tpl:
             raise KeyError(f"Custom template '{template_id}' not found.")
 
+        new_text = tpl.template_text if template_text is None else template_text
+        history = list(tpl.versions)
+        if new_text != tpl.template_text:
+            history.append({"template_text": tpl.template_text, "updated_at": tpl.updated_at})
+
         updated = PromptTemplate(
             id=tpl.id,
             name=tpl.name if name is None else name.strip(),
             category=tpl.category if category is None else (category.strip() or "General"),
             description=tpl.description if description is None else description.strip(),
-            template_text=tpl.template_text if template_text is None else template_text,
+            template_text=new_text,
             is_builtin=False,
             created_at=tpl.created_at,
             updated_at=datetime.now().isoformat(),
+            versions=history,
         )
         ok, err = updated.validate()
         if not ok:
@@ -356,11 +393,40 @@ class PromptLibraryManager:
         self.save()
         return True
 
-    def render(self, identifier: str, values: Optional[Dict[str, Any]] = None) -> str:
+    def rollback_version(self, template_id: str, index: int = -1) -> PromptTemplate:
+        """Restore a prior saved version of a custom template."""
+        if template_id in self._builtin:
+            raise PermissionError("Built-in starter templates cannot be rolled back.")
+        tpl = self._custom.get(template_id)
+        if not tpl:
+            raise KeyError(f"Custom template '{template_id}' not found.")
+        if not tpl.versions:
+            raise ValueError(f"Template '{template_id}' has no saved prior versions.")
+        target = tpl.versions[index]
+        restored = PromptTemplate(
+            id=tpl.id,
+            name=tpl.name,
+            category=tpl.category,
+            description=tpl.description,
+            template_text=target["template_text"],
+            is_builtin=False,
+            created_at=tpl.created_at,
+            updated_at=datetime.now().isoformat(),
+            versions=tpl.versions[:index] if index == -1 else [v for i, v in enumerate(tpl.versions) if i != index],
+        )
+        self._custom[template_id] = restored
+        self.save()
+        return restored
+
+    def render(self, identifier: str, values: Optional[Dict[str, Any]] = None, strict: bool = False) -> str:
         """Locate template by ID or name and render with variable values."""
         tpl = self.get_template(identifier)
         if not tpl:
             raise KeyError(f"Prompt template '{identifier}' not found.")
+        if strict:
+            missing = validate_variables(tpl.template_text, values)
+            if missing:
+                raise ValueError(f"Missing required template variable(s): {', '.join(missing)}")
         return tpl.render(values)
 
     def export_to_file(self, path: str, include_builtin: bool = False) -> int:
