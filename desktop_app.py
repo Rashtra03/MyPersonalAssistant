@@ -36,6 +36,8 @@ from exporter import (
 )
 from personas import Persona, PersonaManager, BUILTIN_PERSONAS
 from vault import VaultManager
+from sync_bundle import STORE_FILES, STRATEGIES, export_bundle, restore_bundle, verify_bundle
+from context_manager import format_context_budget, get_model_context_window, pack_context
 from arena import ArenaSession, ArenaMetric
 from prompt_library import PromptLibraryManager
 from prompt_dialog import PromptLibraryDialog
@@ -175,6 +177,8 @@ from exporter import (
 )
 from personas import Persona, PersonaManager, BUILTIN_PERSONAS
 from vault import VaultManager
+from sync_bundle import STORE_FILES, STRATEGIES, export_bundle, restore_bundle, verify_bundle
+from context_manager import format_context_budget, get_model_context_window, pack_context
 
 APP_TITLE = "JUGNU | Just an Unusually Genius Neural Utility"
 HISTORY_FILE = "jugnu_history.json"
@@ -5190,6 +5194,8 @@ class JugnuWindow(QMainWindow):
                bg=c["panel"], fg=c["text"], relief="flat", padx=6, pady=4, cursor="hand2").pack(side="left", padx=2)
         Button(btn_grid, text=self.t("vault_vacuum_btn"), command=do_vacuum,
                bg=c["panel"], fg=c["text"], relief="flat", padx=6, pady=4, cursor="hand2").pack(side="left", padx=2)
+        Button(win, text="Sync Bundle Wizard", command=self.open_sync_backup_wizard,
+               bg=c["accent2"], fg="white", relief="flat", padx=12, pady=4, cursor="hand2").pack(pady=(6, 0))
 
         Button(win, text=self.t("persona_close_btn"), command=win.destroy,
                bg=c["border"], fg=c["text"], relief="flat", padx=14, pady=5, cursor="hand2").pack(pady=(6, 8))
@@ -5199,6 +5205,89 @@ class JugnuWindow(QMainWindow):
         win.do_verify = do_verify
         win.do_vacuum = do_vacuum
         return win
+
+    def open_sync_backup_wizard(self):
+        """Open the Backup & Restore wizard for encrypted multi-store sync bundles."""
+        c = self.colors
+        win = tk.Toplevel(self.root)
+        win.title("Encrypted Backup & Sync Wizard")
+        win.geometry("460x420")
+        win.transient(self.root)
+        win.grab_set()
+        win.configure(bg=c["panel"])
+
+        tk.Label(win, text="Backup & Restore Wizard", font=("Segoe UI", 12, "bold"),
+                 bg=c["panel"], fg=c["text"]).pack(anchor="w", padx=16, pady=(12, 4))
+        store_vars = {name: tk.BooleanVar(value=True) for name in STORE_FILES}
+        grid = tk.Frame(win, bg=c["panel"])
+        grid.pack(fill="x", padx=16, pady=4)
+        for i, (name, var) in enumerate(store_vars.items()):
+            tk.Checkbutton(grid, text=name, variable=var, bg=c["panel"], fg=c["text"],
+                           selectcolor=c["entry"]).grid(row=i // 2, column=i % 2, sticky="w", padx=6, pady=2)
+
+        strategy_var = tk.StringVar(value=STRATEGIES[2])
+        tk.Label(win, text="Conflict Strategy:", bg=c["panel"], fg=c["muted"]).pack(anchor="w", padx=16, pady=(8, 0))
+        tk.OptionMenu(win, strategy_var, *STRATEGIES).pack(fill="x", padx=16, pady=(2, 6))
+
+        tk.Label(win, text="Bundle Passphrase:", bg=c["panel"], fg=c["muted"]).pack(anchor="w", padx=16)
+        pw_entry = tk.Entry(win, show="*", bg=c["entry"], fg=c["text"], relief="flat")
+        pw_entry.pack(fill="x", padx=16, pady=(2, 8))
+
+        def _selected():
+            return [n for n, v in store_vars.items() if v.get()]
+
+        def _export():
+            path = filedialog.asksaveasfilename(defaultextension=".jgb", filetypes=[("JUGNU Bundle", "*.jgb *.enc")], parent=win)
+            if not path:
+                return
+            try:
+                res = export_bundle(path, pw_entry.get(), stores=_selected())
+                messagebox.showinfo("Export Complete", f"Exported {len(res['manifest'])} store(s) to {path}", parent=win)
+            except Exception as ex:
+                messagebox.showerror("Export Error", str(ex), parent=win)
+
+        def _verify():
+            path = filedialog.askopenfilename(filetypes=[("JUGNU Bundle", "*.jgb *.enc"), ("All", "*.*")], parent=win)
+            if not path:
+                return
+            try:
+                b = verify_bundle(path, pw_entry.get())
+                messagebox.showinfo("Bundle Verified", f"Schema v{b['schema_version']} valid ({len(b['manifest'])} store(s)).", parent=win)
+            except Exception as ex:
+                messagebox.showerror("Verification Failed", str(ex), parent=win)
+
+        def _restore(dry_run: bool):
+            path = filedialog.askopenfilename(filetypes=[("JUGNU Bundle", "*.jgb *.enc"), ("All", "*.*")], parent=win)
+            if not path:
+                return
+            try:
+                res = restore_bundle(path, pw_entry.get(), stores=_selected(), strategy=strategy_var.get(), dry_run=dry_run)
+                t = res["totals"]
+                summary = f"+{t['added']} added, ~{t['updated']} updated, !{t['conflicts']} conflicts, ={t['kept']} kept"
+                if dry_run:
+                    messagebox.showinfo("Dry-Run Preview", summary, parent=win)
+                else:
+                    self.chats = self.load_history()
+                    self.refresh_history_list()
+                    self.display_chat()
+                    messagebox.showinfo("Restore Complete", summary, parent=win)
+            except Exception as ex:
+                messagebox.showerror("Restore Error", str(ex), parent=win)
+
+        btns = tk.Frame(win, bg=c["panel"])
+        btns.pack(fill="x", padx=16, pady=10)
+        Button(btns, text="Export", command=_export, bg=c["accent"], fg="white", relief="flat", padx=8, pady=4).pack(side="left", padx=2)
+        Button(btns, text="Verify", command=_verify, bg=c["panel"], fg=c["text"], relief="flat", padx=8, pady=4).pack(side="left", padx=2)
+        Button(btns, text="Preview", command=lambda: _restore(True), bg=c["accent2"], fg="white", relief="flat", padx=8, pady=4).pack(side="left", padx=2)
+        Button(btns, text="Restore", command=lambda: _restore(False), bg=c["accent"], fg="white", relief="flat", padx=8, pady=4).pack(side="left", padx=2)
+        return win
+    def get_context_budget_summary(self, max_tokens=None) -> str:
+        """Return live context-window usage breakdown for the active chat."""
+        chat = next((c for c in self.chats if c.get("id") == self.current_id), None)
+        history = chat.get("messages", []) if chat else []
+        window = max_tokens or get_model_context_window(getattr(self, "current_model", None))
+        packed = pack_context(getattr(self, "system_prompt", ""), history, max_tokens=window)
+        return format_context_budget(packed["budget"])
 
     def open_arena_dialog(self):
         """Open the Multi-Model Side-by-Side Arena Comparison modal."""
