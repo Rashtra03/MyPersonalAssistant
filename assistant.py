@@ -1581,11 +1581,17 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
                             c = m["chunk"]
                             print(f"{idx}. {c.doc_name} (RRF: {m['rrf_score']:.4f})")
                             print(f"   {c.text[:120]}...\n")
+            elif subcmd == "stats":
+                st = kb.get_kb_stats()
+                print(
+                    f"\nKnowledge Base Stats: {st['files']} file(s), {st['chunks']} chunk(s), "
+                    f"{st['hashed_files']} hashed, extensions={st['extensions']}"
+                )
             elif subcmd == "clear":
                 kb.clear()
                 print("\nAssistant: Knowledge base index cleared.")
             else:
-                print(f"\nAssistant: Unknown RAG action '{subcmd}'. Available: status, index, search, clear.")
+                print(f"\nAssistant: Unknown RAG action '{subcmd}'. Available: status, stats, index, search, clear.")
 
         # General AI question
         else:
