@@ -394,3 +394,227 @@ class UsageTracker:
         if removed:
             self.save()
         return removed
+
+
+# ---------------- OBSERVABILITY DASHBOARD & EXPORT HELPERS ----------------
+
+import csv as _csv
+import math as _math
+
+EXPORT_COLUMNS = (
+    "timestamp",
+    "model",
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "duration_ms",
+    "cost_usd",
+)
+
+
+def _rec_get(rec: Union[UsageRecord, Dict[str, Any]], key: str, default: Any = None) -> Any:
+    return rec.get(key, default) if isinstance(rec, dict) else getattr(rec, key, default)
+
+
+def _to_date(val: Union[date, str, None]) -> Optional[date]:
+    if val is None or isinstance(val, date):
+        return val
+    return _parse_record_date(str(val))
+
+
+def filter_by_date_range(
+    records: List[Union[UsageRecord, Dict[str, Any]]],
+    start: Union[date, str, None] = None,
+    end: Union[date, str, None] = None,
+) -> List[Union[UsageRecord, Dict[str, Any]]]:
+    """Filter usage records inclusively by start/end date (date or YYYY-MM-DD)."""
+    s_dt, e_dt = _to_date(start), _to_date(end)
+    out = []
+    for r in records:
+        d = _parse_record_date(str(_rec_get(r, "timestamp", "")))
+        if d is None:
+            continue
+        if s_dt and d < s_dt:
+            continue
+        if e_dt and d > e_dt:
+            continue
+        out.append(r)
+    return out
+
+
+def latency_percentiles(records: List[Union[UsageRecord, Dict[str, Any]]]) -> Dict[str, float]:
+    """Return p50 and p95 latency in milliseconds (0.0 when empty)."""
+    vals = sorted(float(_rec_get(r, "duration_ms", 0.0) or 0.0) for r in records)
+    if not vals:
+        return {"p50": 0.0, "p95": 0.0}
+
+    def _pct(p: float) -> float:
+        idx = min(len(vals) - 1, max(0, _math.ceil(p * len(vals)) - 1))
+        return round(vals[idx], 2)
+
+    return {"p50": _pct(0.50), "p95": _pct(0.95)}
+
+
+def estimate_record_cost(
+    rec: Union[UsageRecord, Dict[str, Any]],
+    price_table: Optional[Dict[str, Any]] = None,
+) -> Optional[float]:
+    """Return USD cost only when BOTH token usage and model rate are known; else None."""
+    if not price_table:
+        return None
+    model = str(_rec_get(rec, "model", "") or "")
+    if model not in price_table:
+        return None
+    pt = _rec_get(rec, "prompt_tokens")
+    ct = _rec_get(rec, "completion_tokens")
+    if pt is None or ct is None:
+        return None
+    rate = price_table[model]
+    if isinstance(rate, dict):
+        if "input" not in rate or "output" not in rate or rate["input"] is None or rate["output"] is None:
+            return None
+        cost = (float(pt) * float(rate["input"]) + float(ct) * float(rate["output"])) / 1_000_000.0
+    elif isinstance(rate, (int, float)):
+        cost = (float(pt) + float(ct)) * float(rate) / 1_000_000.0
+    else:
+        return None
+    return round(cost, 8)
+
+
+def _aggregate_group(
+    records: List[Union[UsageRecord, Dict[str, Any]]],
+    key_fn,
+    price_table: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    buckets: Dict[str, List[Union[UsageRecord, Dict[str, Any]]]] = {}
+    for r in records:
+        buckets.setdefault(key_fn(r), []).append(r)
+    out: Dict[str, Dict[str, Any]] = {}
+    for k in sorted(buckets):
+        grp = buckets[k]
+        pt_sum = sum(int(_rec_get(r, "prompt_tokens") or 0) for r in grp)
+        ct_sum = sum(int(_rec_get(r, "completion_tokens") or 0) for r in grp)
+        dur_sum = sum(float(_rec_get(r, "duration_ms") or 0.0) for r in grp)
+        pct = latency_percentiles(grp)
+        costs = [c for c in (estimate_record_cost(r, price_table) for r in grp) if c is not None]
+        out[k] = {
+            "prompts": len(grp),
+            "prompt_tokens": pt_sum,
+            "completion_tokens": ct_sum,
+            "total_tokens": pt_sum + ct_sum,
+            "avg_duration_ms": round(dur_sum / len(grp), 2),
+            "p50_ms": pct["p50"],
+            "p95_ms": pct["p95"],
+            "measured_cost_usd": round(sum(costs), 8) if costs else None,
+        }
+    return out
+
+
+def summarize_by_model(
+    records: List[Union[UsageRecord, Dict[str, Any]]],
+    price_table: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    return _aggregate_group(records, lambda r: str(_rec_get(r, "model", "unknown") or "unknown"), price_table)
+
+
+def summarize_by_day(
+    records: List[Union[UsageRecord, Dict[str, Any]]],
+    price_table: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    def _day(r):
+        d = _parse_record_date(str(_rec_get(r, "timestamp", "")))
+        return d.isoformat() if d else "unknown"
+
+    return _aggregate_group(records, _day, price_table)
+
+
+def build_export_rows(
+    records: List[Union[UsageRecord, Dict[str, Any]]],
+    price_table: Optional[Dict[str, Any]] = None,
+) -> Tuple[List[Dict[str, Any]], Optional[float]]:
+    """Build deterministic per-request export rows plus measured_cost_subtotal."""
+    rows: List[Dict[str, Any]] = []
+    measured: List[float] = []
+    for r in records:
+        pt = _rec_get(r, "prompt_tokens")
+        ct = _rec_get(r, "completion_tokens")
+        total = (int(pt) + int(ct)) if (pt is not None and ct is not None) else None
+        cost = estimate_record_cost(r, price_table)
+        if cost is not None:
+            measured.append(cost)
+        dur = _rec_get(r, "duration_ms")
+        rows.append({
+            "timestamp": str(_rec_get(r, "timestamp", "")),
+            "model": str(_rec_get(r, "model", "unknown") or "unknown"),
+            "prompt_tokens": int(pt) if pt is not None else None,
+            "completion_tokens": int(ct) if ct is not None else None,
+            "total_tokens": total,
+            "duration_ms": float(dur) if dur is not None else None,
+            "cost_usd": cost,
+        })
+    subtotal = round(sum(measured), 8) if measured else None
+    return rows, subtotal
+
+
+def export_usage(
+    records: List[Union[UsageRecord, Dict[str, Any]]],
+    out_path: str,
+    price_table: Optional[Dict[str, Any]] = None,
+    fmt: Optional[str] = None,
+) -> str:
+    """Atomically export one row per request + measured cost subtotal (CSV or JSON)."""
+    kind = (fmt or os.path.splitext(out_path)[1].lstrip(".") or "json").lower()
+    rows, subtotal = build_export_rows(records, price_table=price_table)
+
+    abs_path = os.path.abspath(out_path)
+    parent = os.path.dirname(abs_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = f"{abs_path}.tmp"
+
+    if kind == "json":
+        payload = {"measured_cost_subtotal": subtotal, "count": len(rows), "rows": rows}
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+    elif kind == "csv":
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            writer = _csv.DictWriter(f, fieldnames=list(EXPORT_COLUMNS), lineterminator="\n")
+            writer.writeheader()
+            for row in rows:
+                writer.writerow({k: ("" if row[k] is None else row[k]) for k in EXPORT_COLUMNS})
+            writer.writerow({
+                "timestamp": "",
+                "model": "MEASURED_COST_SUBTOTAL",
+                "prompt_tokens": "",
+                "completion_tokens": "",
+                "total_tokens": "",
+                "duration_ms": "",
+                "cost_usd": "" if subtotal is None else subtotal,
+            })
+    else:
+        raise ValueError(f"Unsupported export format '{kind}'. Use csv or json.")
+
+    os.replace(tmp, abs_path)
+    return abs_path
+
+
+def format_stats_report(
+    records: List[Union[UsageRecord, Dict[str, Any]]],
+    period: str = "week",
+    price_table: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Render concise dashboard summary with clear empty-state handling."""
+    if not records:
+        return f"No usage metrics recorded for period '{period}'."
+    pct = latency_percentiles(records)
+    by_model = summarize_by_model(records, price_table=price_table)
+    total_tok = sum(v["total_tokens"] for v in by_model.values())
+    lines = [
+        f"Usage Dashboard ({period}): {len(records)} request(s), {total_tok} tokens, "
+        f"p50={pct['p50']}ms, p95={pct['p95']}ms",
+        "By Model:",
+    ]
+    for m, s in by_model.items():
+        cost_txt = "n/a" if s["measured_cost_usd"] is None else f"${s['measured_cost_usd']:.6f}"
+        lines.append(f"  - {m}: {s['prompts']} req, {s['total_tokens']} tok, avg={s['avg_duration_ms']}ms, cost={cost_txt}")
+    return "\n".join(lines)

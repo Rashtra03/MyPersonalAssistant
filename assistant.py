@@ -67,7 +67,7 @@ from eval_suite import (
 )
 from scheduler import CronEvaluator, ScheduledTask, TaskStore
 from search_engine import SearchEngine
-from usage_tracker import UsageTracker
+from usage_tracker import UsageTracker, export_usage, filter_by_date_range, format_stats_report
 
 # calculate() and is_time_question() now live in core.py; they stay importable from here.
 __all__ = ["calculate", "is_time_question", "ask_ai", "run_assistant", "session_analytics"]
@@ -321,6 +321,7 @@ def show_help():
     print("21. /forget <id>        - Remove a memory entry")
     print("22. /graph [...]        - Manage local concept graph (/graph add|link|neighbors|path|search)")
     print("23. /clip [...]         - Manage local clipboard history (/clip add|search|pin|clear|<id>)")
+    print("24. /stats [day|week|month] [--export csv|json] - Usage & latency dashboard")
     print("24. help                - Show available commands")
     print("25. bye                 - Exit the assistant")
     print("23. help                - Show available commands")
@@ -802,6 +803,10 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
         if command in ["bye", "exit", "quit", "goodbye"]:
             print("\nAssistant: Goodbye! Have a great day.")
             break
+
+        # Usage Dashboard
+        elif command == "/stats" or command.startswith("/stats "):
+            print("\n" + handle_stats_command(user_input[6:].strip()))
 
         # Help
         elif command == "help":
@@ -1643,6 +1648,35 @@ def run_assistant(prompt_manager: PromptLibraryManager = None, pii_guard: PIIGua
             tree.append_message("assistant", answer)
             last_answer = answer
             print("\nAssistant:", answer)
+
+
+def handle_stats_command(raw_args: str, tracker: UsageTracker = None, price_table=None) -> str:
+    """Handle `/stats [day|week|month] [--export csv|json]` CLI command."""
+    from datetime import date, timedelta
+
+    ut = tracker or UsageTracker()
+    parts = raw_args.split()
+    period = "week"
+    export_fmt = None
+    i = 0
+    while i < len(parts):
+        tok = parts[i].lower()
+        if tok in ("day", "week", "month"):
+            period = tok
+        elif tok == "--export" and i + 1 < len(parts):
+            i += 1
+            export_fmt = parts[i].lower()
+        i += 1
+    days_map = {"day": 0, "week": 6, "month": 29}
+    today = date.today()
+    start = today - timedelta(days=days_map[period])
+    filtered = filter_by_date_range(list(ut._records), start=start, end=today)
+    report = format_stats_report(filtered, period=period, price_table=price_table)
+    if export_fmt:
+        out_path = f"usage_export_{period}.{export_fmt}"
+        saved = export_usage(filtered, out_path, price_table=price_table, fmt=export_fmt)
+        report += f"\nExported to '{saved}'."
+    return report
 
 
 # ---------------- START ----------------
